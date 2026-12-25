@@ -12,14 +12,37 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Setup Rust (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: Install wasm-bindgen-cli 0.2.126 and wasm-opt
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.126/wasm-bindgen-0.2.126-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /tmp
+          cp /tmp/wasm-bindgen-0.2.126-x86_64-unknown-linux-musl/wasm-bindgen "$HOME/.cargo/bin/wasm-bindgen"
+          chmod +x "$HOME/.cargo/bin/wasm-bindgen"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binaryen
+          wasm-bindgen --version
+          wasm-opt --version
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -27,23 +50,27 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Install web dependencies
+      - name: Install npm dependencies
         run: npm ci
 
-      - name: Build LMFlow Studio static site & per-PPL direct routes
+      - name: Run Rust LMFlow graph unit tests
+        run: cargo test
+
+      - name: Compile Rust LMFlow Studio kernels to WASM
+        run: bash scripts/build-wasm.sh
+
+      - name: Build Vite static site with direct PPL routes
         env:
-          STUDIO_BASE: /studio/
+          STUDIO_BASE: /${{ github.event.repository.name }}/
         run: npm run build
 
-      - name: Configure GitHub Pages
+      - name: Setup Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: dist
+          path: ./dist
 
   deploy:
     environment:

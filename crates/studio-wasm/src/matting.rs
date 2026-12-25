@@ -451,8 +451,10 @@ impl Kernel for StudioMatteCompose {
 
     fn initialize(&mut self, cc: &mut KernelCtx) -> Result<()> {
         self.bg_mode = cc.option_str("bg_mode", "transparent").to_lowercase();
-        self.bg_rgb = parse_hex_rgb(cc.option_str("bg_color", "#ffffff"), [255, 255, 255]);
-        self.bg_rgb_2 = parse_hex_rgb(cc.option_str("bg_color_2", "#0f172a"), [15, 23, 42]);
+        let default_c1 = if self.bg_mode == "gradient" { "#312e81" } else { "#ffffff" };
+        let default_c2 = if self.bg_mode == "gradient" { "#0ea5e9" } else { "#0f172a" };
+        self.bg_rgb = parse_hex_rgb(cc.option_str("bg_color", default_c1), [49, 46, 129]);
+        self.bg_rgb_2 = parse_hex_rgb(cc.option_str("bg_color_2", default_c2), [14, 165, 233]);
         self.blur_radius = cc.option_i64("blur_radius", 14).clamp(2, 48) as usize;
         self.decontaminate = cc.option_bool("decontaminate", true);
         Ok(())
@@ -606,10 +608,47 @@ impl Kernel for StudioSilhouetteCompose {
 
     fn initialize(&mut self, cc: &mut KernelCtx) -> Result<()> {
         self.fg_rgb = parse_hex_rgb(cc.option_str("fg_color", "#0c0d10"), [12, 13, 16]);
-        self.bg_mode = cc.option_str("bg_mode", "transparent").to_lowercase();
-        self.bg_rgb = parse_hex_rgb(cc.option_str("bg_color", "#f7f4ee"), [247, 244, 238]);
-        self.bg_rgb_2 = parse_hex_rgb(cc.option_str("bg_color_2", "#e4ded3"), [228, 222, 211]);
-        self.alpha_contrast = cc.option_f64("alpha_contrast", 1.0).clamp(0.5, 2.5) as f32;
+        let preset = cc.option_str("bg_preset", "").to_lowercase();
+        if !preset.is_empty() {
+            match preset.as_str() {
+                "sunset" => {
+                    self.bg_mode = "gradient".to_string();
+                    self.bg_rgb = [251, 146, 60];
+                    self.bg_rgb_2 = [225, 29, 72];
+                }
+                "film" => {
+                    self.bg_mode = "solid".to_string();
+                    self.bg_rgb = [247, 244, 238];
+                    self.bg_rgb_2 = [228, 222, 211];
+                }
+                "neon" => {
+                    self.bg_mode = "gradient".to_string();
+                    self.bg_rgb = [49, 46, 129];
+                    self.bg_rgb_2 = [14, 116, 144];
+                }
+                "green" => {
+                    self.bg_mode = "solid".to_string();
+                    self.bg_rgb = [0, 177, 64];
+                    self.bg_rgb_2 = [0, 177, 64];
+                }
+                _ => {
+                    self.bg_mode = "transparent".to_string();
+                    self.bg_rgb = [247, 244, 238];
+                    self.bg_rgb_2 = [228, 222, 211];
+                }
+            }
+        } else {
+            self.bg_mode = cc.option_str("bg_mode", "transparent").to_lowercase();
+            self.bg_rgb = parse_hex_rgb(cc.option_str("bg_color", "#f7f4ee"), [247, 244, 238]);
+            self.bg_rgb_2 = parse_hex_rgb(cc.option_str("bg_color_2", "#e4ded3"), [228, 222, 211]);
+        }
+        let c_opt = cc.option_f64("contrast", -1.0);
+        let contrast = if c_opt > 0.0 {
+            c_opt
+        } else {
+            cc.option_f64("alpha_contrast", 1.0)
+        };
+        self.alpha_contrast = contrast.clamp(0.5, 2.5) as f32;
         Ok(())
     }
 

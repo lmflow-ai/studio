@@ -11,7 +11,12 @@ import {
 } from "./pipelines.js";
 import { SAMPLE_DEFS, renderSampleCanvas } from "./samples.js";
 import { renderDagSvg } from "./dag-view.js";
-import { runPreviewPipeline } from "./preview-engine.js";
+import {
+  initStudioEngine,
+  getStudioRuntimeInfo,
+  clearStudioModelCache,
+  runStudioPipeline,
+} from "./studio-engine.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -21,9 +26,6 @@ const state = {
   // Gallery filters
   galleryCategory: "all",
   galleryQuery: "",
-  // Runtime preferences
-  runtimeMode: localStorage.getItem("lmflow_studio_runtime") || "wasm",
-  backendUrl: localStorage.getItem("lmflow_studio_backend") || "http://127.0.0.1:8787",
   // Active PPL workbench state
   ppl: null,
   params: {},
@@ -35,12 +37,14 @@ const state = {
   viewMode: "compare", // compare | result | alpha
   splitRatio: 0.48,
   timings: {},
+  lastRunMeta: null,
   doneNodeIds: new Set(),
   activeNodeId: null,
   inspectorTab: "dag",
   inspectorCollapsed: false,
   running: false,
   runToken: 0,
+  awaitingModelDownload: false,
 };
 
 let toastTimer = null;
@@ -49,7 +53,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 2300);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2500);
 }
 
 async function copyText(text, okMsg) {
@@ -67,6 +71,91 @@ async function copyText(text, okMsg) {
   }
 }
 
+function isAiMattingPpl(ppl) {
+  return Boolean(ppl && (ppl.slug === "matting" || ppl.slug === "silhouette"));
+}
+
+function isModelCached(modelId) {
+  const info = getStudioRuntimeInfo();
+  return Array.isArray(info.cachedModels) && info.cachedModels.includes(modelId);
+}
+
+/* ==========================================================
+   RUNTIME STATUS UI
+   ========================================================== */
+function updateRuntimeBadgeUi() {
+  const info = getStudioRuntimeInfo();
+  let label = "初始化 WASM…";
+  if (info.ready) {
+    const abi = info.lmflowAbiVersion ? `ABI v${info.lmflowAbiVersion}` : "WASM";
+    if (state.lastRunMeta?.engineLabel && state.activeSlug) {
+      label = state.lastRunMeta.engineLabel;
+    } else if (info.webgpuAvailable) {
+      label = `LMFlow WASM · WebGPU (${abi})`;
+    } else {
+      label = `LMFlow WASM · ${abi}`;
+    }
+  }
+  for (const [btnId, lblId] of [
+    ["pplRuntimeBtn", "pplRuntimeLabel"],
+    ["galleryRuntimeBtn", null],
+  ]) {
+    const btn = $(btnId);
+    if (!btn) continue;
+    const lEl = lblId ? $(lblId) : btn.querySelector(".runtime-label");
+    if (lEl) lEl.textContent = label;
+  }
+  if ($("statKernels") && info.kernels?.length) {
+    $("statKernels").textContent = String(info.kernels.length);
+  }
+}
+
+function renderRuntimeModal() {
+  const info = getStudioRuntimeInfo();
+  $("rtCoreVersion").textContent = info.ready
+    ? `lmflow v0.10.0 · Core ABI v${info.lmflowAbiVersion}`
+    : "正在加载 WASM 模块…";
+  $("rtOrtBackend").textContent = info.webgpuAvailable
+    ? "WebGPU 可用 + WASM SIMD"
+    : "ONNX WASM SIMD (单线程零头)";
+
+  const kernels = info.kernels || [];
+  $("rtKernelCount").textContent = `${kernels.length} 个`;
+  const chipWrap = $("rtKernelChips");
+  chipWrap.innerHTML = "";
+  for (const k of kernels) {
+    const span = document.createElement("span");
+    span.className = "kernel-chip";
+    span.textContent = k;
+    chipWrap.appendChild(span);
+  }
+
+  const list = $("rtModelCacheList");
+  list.innerHTML = "";
+  for (const [id, m] of Object.entries(AI_MODELS)) {
+    const cached = isModelCached(id);
+    const row = document.createElement("div");
+    row.className = "model-cache-row";
+    row.innerHTML = `
+      <div>
+        <strong>${m.label} (${m.size})</strong>
+        <small>${m.hint}</small>
+      </div>
+      <span class="cache-pill ${cached ? "cached" : "remote"}">${cached ? "已缓存" : "按需下载"}</span>
+    `;
+    list.appendChild(row);
+  }
+}
+
+function openRuntimeModal() {
+  renderRuntimeModal();
+  $("runtimeModal").classList.remove("hidden");
+}
+
+function closeRuntimeModal() {
+  $("runtimeModal").classList.add("hidden");
+}
+
 /* ==========================================================
    ROUTE DETECTION (/studio/ vs /studio/<slug>)
    ========================================================== */
@@ -82,13 +171,11 @@ function detectRouteSlug() {
   const seg = rel.replace(/^\/|\/$/g, "").split("/")[0];
   if (seg && getPipelineBySlug(seg)) return seg;
 
-  // Fallback: static HTML meta tag emitted for dist/<slug>/index.html
   const meta = document.querySelector('meta[name="lmflow-studio-slug"]');
   if (meta && meta.content && getPipelineBySlug(meta.content)) {
     return meta.content;
   }
 
-  // Legacy query fallback: ?tool=silhouette
   const qsTool = new URLSearchParams(window.location.search).get("tool");
   if (qsTool && getPipelineBySlug(qsTool)) return qsTool;
 
@@ -103,12 +190,14 @@ function navigateTo(slug, searchStr = "") {
 
 function syncRouteView(slug, searchOverride = null) {
   state.activeSlug = slug;
+  state.lastRunMeta = null;
   const ppl = slug ? getPipelineBySlug(slug) : null;
 
   if (!ppl) {
     document.title = "LMFlow Studio — 预制算子管线广场";
     $("pplView").classList.add("hidden");
     $("galleryView").classList.remove("hidden");
+    updateRuntimeBadgeUi();
     renderGallery();
     return;
   }
@@ -123,6 +212,49 @@ function syncRouteView(slug, searchOverride = null) {
    GALLERY VIEW & LIVE SPLIT THUMBNAILS
    ========================================================== */
 const thumbCache = new Map();
+
+function drawStaticAiThumbnail(ctx, ppl, src, w, h) {
+  ctx.drawImage(src, 0, 0, w, h);
+  const sx = Math.floor(w * 0.46);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(sx, 0, w - sx, h);
+  ctx.clip();
+
+  if (ppl.slug === "matting") {
+    const cs = 12;
+    for (let yy = 0; yy < h; yy += cs) {
+      for (let xx = sx; xx < w; xx += cs) {
+        ctx.fillStyle = (Math.floor(xx / cs) + Math.floor(yy / cs)) % 2 === 0 ? "#334155" : "#1e293b";
+        ctx.fillRect(xx, yy, cs, cs);
+      }
+    }
+    // Crisp cutout hint of portrait subject
+    ctx.beginPath();
+    ctx.ellipse(w * 0.52, h * 0.42, w * 0.14, h * 0.25, 0, 0, Math.PI * 2);
+    ctx.ellipse(w * 0.52, h * 0.88, w * 0.26, h * 0.34, 0, Math.PI, 0);
+    ctx.clip();
+    ctx.drawImage(src, 0, 0, w, h);
+  } else {
+    // Sunset silhouette split preview
+    const grad = ctx.createLinearGradient(sx, 0, w, h);
+    grad.addColorStop(0, "#fb923c");
+    grad.addColorStop(0.55, "#f43f5e");
+    grad.addColorStop(1, "#4c1d95");
+    ctx.fillStyle = grad;
+    ctx.fillRect(sx, 0, w - sx, h);
+    ctx.fillStyle = "#0b0e16";
+    ctx.beginPath();
+    ctx.ellipse(w * 0.52, h * 0.41, w * 0.125, h * 0.24, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(w * 0.52, h * 0.9, w * 0.25, h * 0.35, 0, Math.PI, 0);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  ctx.fillRect(sx - 1, 0, 2, h);
+}
 
 async function renderCardThumbnail(canvas, ppl) {
   const w = 420;
@@ -147,7 +279,6 @@ async function renderCardThumbnail(canvas, ppl) {
       ctx.globalAlpha = 0.25;
       ctx.drawImage(sample, fx, 18, fw, h - 36);
       ctx.restore();
-      // Stylized dark silhouette bust
       ctx.fillStyle = "#0a0d14";
       ctx.beginPath();
       ctx.arc(fx + fw * 0.5, h * 0.44, fw * 0.19, 0, Math.PI * 2);
@@ -158,7 +289,6 @@ async function renderCardThumbnail(canvas, ppl) {
       ctx.strokeStyle = "rgba(255,255,255,0.22)";
       ctx.strokeRect(fx, 18, fw, h - 36);
     }
-    // Play badge
     ctx.fillStyle = "rgba(15,23,42,0.88)";
     ctx.strokeStyle = "#fbbf24";
     ctx.lineWidth = 2.5;
@@ -184,10 +314,17 @@ async function renderCardThumbnail(canvas, ppl) {
   const src = renderSampleCanvas(ppl.defaultSample || "portrait", w, h);
   ctx.drawImage(src, 0, 0);
 
+  // For AI matting cards, avoid triggering a multi-MB model download on Gallery overview
+  // unless the model is already cached in Cache API.
+  const defaultModel = ppl.defaults?.model || "modnet_q8";
+  if (isAiMattingPpl(ppl) && !isModelCached(defaultModel)) {
+    drawStaticAiThumbnail(ctx, ppl, src, w, h);
+    return;
+  }
+
   try {
-    const out = await runPreviewPipeline(ppl, src, ppl.defaults || {}, () => {});
+    const out = await runStudioPipeline(ppl, src, ppl.defaults || {}, () => {});
     const sx = Math.floor(w * 0.46);
-    // Checkerboard on right side for transparent matting preview
     if (ppl.slug === "matting") {
       const cs = 12;
       for (let yy = 0; yy < h; yy += cs) {
@@ -211,8 +348,11 @@ async function renderCardThumbnail(canvas, ppl) {
     cacheC.height = h;
     cacheC.getContext("2d").drawImage(canvas, 0, 0);
     thumbCache.set(ppl.slug, cacheC);
-  } catch {
-    // Fallback to raw sample
+  } catch (err) {
+    console.warn("[studio] thumbnail fallback for", ppl.slug, err);
+    if (isAiMattingPpl(ppl)) {
+      drawStaticAiThumbnail(ctx, ppl, src, w, h);
+    }
   }
 }
 
@@ -220,13 +360,11 @@ function renderGallery() {
   const imageCount = PIPELINES.filter((p) => p.category === "image").length;
   const videoCount = PIPELINES.filter((p) => p.category === "video").length;
   const wasmCount = PIPELINES.filter((p) => (p.runtimes || []).includes("wasm")).length;
-  const backendOnly = PIPELINES.filter((p) => !(p.runtimes || []).includes("wasm")).length;
 
   $("countAll").textContent = `(${PIPELINES.length})`;
   $("countImage").textContent = `(${imageCount})`;
   $("countVideo").textContent = `(${videoCount})`;
   $("statWasm").textContent = String(wasmCount);
-  $("statBackend").textContent = String(backendOnly);
 
   document.querySelectorAll("#galleryTabs .cat-pill").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.cat === state.galleryCategory);
@@ -274,7 +412,7 @@ function renderGallery() {
           <span>${displayPath}</span>
           <em class="copy-hint">复制</em>
         </button>
-        <a class="card-open-btn" href="${href}" data-open="${ppl.slug}">${ppl.category === "video" ? "连接后端 →" : "打开 PPL →"}</a>
+        <a class="card-open-btn" href="${href}" data-open="${ppl.slug}">${ppl.category === "video" ? "查看 CLI →" : "打开 PPL →"}</a>
       </div>
     `;
     grid.appendChild(card);
@@ -283,7 +421,6 @@ function renderGallery() {
     renderCardThumbnail(thumbCanvas, ppl);
   }
 
-  // Always show the clean "+ 扩展新的预制 PPL" developer guide card when showing all
   if (!q) {
     const addCard = document.createElement("article");
     addCard.className = "ppl-card ppl-card-add";
@@ -306,10 +443,33 @@ function renderGallery() {
 /* ==========================================================
    DIRECT PPL PAGE (/studio/<slug>)
    ========================================================== */
+function updateModelPromptOverlay() {
+  const overlay = $("modelPromptOverlay");
+  if (!state.ppl || !isAiMattingPpl(state.ppl) || state.resultCanvas || state.running) {
+    overlay.classList.add("hidden");
+    state.awaitingModelDownload = false;
+    return;
+  }
+  const modelId = state.params.model || state.ppl.defaults?.model || "modnet_q8";
+  const spec = AI_MODELS[modelId] || AI_MODELS.modnet_q8;
+  if (isModelCached(modelId)) {
+    overlay.classList.add("hidden");
+    state.awaitingModelDownload = false;
+    return;
+  }
+  state.awaitingModelDownload = true;
+  $("modelPromptText").textContent = `首次运行需按需下载 ${spec.label} (${spec.size}) 到浏览器本地 Cache API，完成后永久离线复用，或直接拖入你的图片开始生成。`;
+  $("modelPromptRunBtn").textContent = `下载 ${spec.label} (${spec.size}) 并生成`;
+  overlay.classList.remove("hidden");
+}
+
 function openPipeline(ppl, searchStr) {
   state.ppl = ppl;
   state.params = parseParamsFromSearch(ppl, searchStr);
   state.timings = {};
+  state.lastRunMeta = null;
+  state.resultCanvas = null;
+  state.maskCanvas = null;
   state.doneNodeIds = new Set();
   state.activeNodeId = null;
 
@@ -320,17 +480,14 @@ function openPipeline(ppl, searchStr) {
   $("inspectorYamlPath").textContent = `${ppl.yamlPath}  (read-only preset)`;
   $("staticRouteNote").textContent = `dist/${ppl.slug}/index.html · HTTP 200`;
 
-  // Runtime pill reflect capability
-  const effectiveRuntime =
-    (ppl.runtimes || []).includes(state.runtimeMode) ? state.runtimeMode : (ppl.defaultRuntime || "wasm");
-  updateRuntimeBadgeUi(effectiveRuntime);
+  updateRuntimeBadgeUi();
 
   const isVideo = ppl.category === "video";
   $("imageStage").classList.toggle("hidden", isVideo);
   $("videoStage").classList.toggle("hidden", !isVideo);
   $("exportBtn").classList.toggle("hidden", isVideo);
   $("generateBtn").textContent = isVideo
-    ? "提交到 lmflow 后端运行"
+    ? "复制原生 lmflow CLI 命令"
     : `生成${ppl.shortName || "效果"}`;
 
   if (!isVideo) {
@@ -341,6 +498,13 @@ function openPipeline(ppl, searchStr) {
     }
     renderSamplePills();
     loadSampleImage(ppl.defaultSample || "portrait", false);
+    // Reset afterCanvas to source until first run completes
+    const ac = $("afterCanvas");
+    ac.width = state.sourceCanvas.width;
+    ac.height = state.sourceCanvas.height;
+    ac.getContext("2d").drawImage(state.sourceCanvas, 0, 0);
+    $("afterTag").textContent = ppl.shortName || "结果";
+    syncCompareClip();
   } else {
     $("videoCliCode").textContent = "$ " + (ppl.cliExample || `lmflow run ${ppl.yamlPath}`);
   }
@@ -349,22 +513,13 @@ function openPipeline(ppl, searchStr) {
   refreshInspector();
 
   if (!isVideo) {
-    runCurrentImagePipeline();
-  }
-}
-
-function updateRuntimeBadgeUi(mode) {
-  const isBackend = mode === "backend";
-  const label = isBackend ? "lmflow bin 后端" : "Browser WASM";
-  for (const [btnId, lblId] of [
-    ["pplRuntimeBtn", "pplRuntimeLabel"],
-    ["galleryRuntimeBtn", null],
-  ]) {
-    const btn = $(btnId);
-    if (!btn) continue;
-    btn.classList.toggle("mode-backend", isBackend);
-    const lEl = lblId ? $(lblId) : btn.querySelector(".runtime-label");
-    if (lEl) lEl.textContent = label;
+    const modelId = state.params.model || ppl.defaults?.model || "modnet_q8";
+    if (!isAiMattingPpl(ppl) || isModelCached(modelId)) {
+      $("modelPromptOverlay").classList.add("hidden");
+      runCurrentImagePipeline();
+    } else {
+      updateModelPromptOverlay();
+    }
   }
 }
 
@@ -393,6 +548,7 @@ function loadSampleImage(sampleId, shouldRun = true) {
     el.classList.toggle("active", SAMPLE_DEFS[idx]?.id === sampleId);
   });
   drawBeforeCanvas(state.sourceCanvas);
+  refreshInspectorYamlAndCli();
   if (shouldRun) runCurrentImagePipeline();
 }
 
@@ -422,6 +578,7 @@ function loadUserImageFile(file) {
     state.sourceLabel = file.name;
     document.querySelectorAll("#samplePills .sample-pill").forEach((el) => el.classList.remove("active"));
     drawBeforeCanvas(c);
+    refreshInspectorYamlAndCli();
     runCurrentImagePipeline();
   };
   img.src = url;
@@ -500,7 +657,7 @@ function renderControls() {
         refreshInspectorYamlAndCli();
       });
       input.addEventListener("change", () => {
-        if (ppl.category === "image") runCurrentImagePipeline();
+        if (ppl.category === "image" && !state.awaitingModelDownload) runCurrentImagePipeline();
       });
     } else if (ctrl.type === "chips") {
       group.innerHTML = `<div class="ctrl-label-row"><span>${ctrl.label}</span></div><div class="chip-grid"></div>`;
@@ -514,7 +671,7 @@ function renderControls() {
           state.params[ctrl.key] = opt.value;
           renderControls();
           refreshInspectorYamlAndCli();
-          if (ppl.category === "image") runCurrentImagePipeline();
+          if (ppl.category === "image" && !state.awaitingModelDownload) runCurrentImagePipeline();
         });
         grid.appendChild(b);
       }
@@ -522,16 +679,29 @@ function renderControls() {
       group.innerHTML = `<div class="ctrl-label-row"><span>${ctrl.label}</span></div><div class="model-grid"></div>`;
       const grid = group.querySelector(".model-grid");
       for (const [mKey, m] of Object.entries(AI_MODELS)) {
+        const cached = isModelCached(mKey);
         const b = document.createElement("button");
         b.type = "button";
         b.className = "model-card" + (val === mKey ? " active" : "");
-        b.innerHTML = `<strong>${m.label}</strong><span>${m.size}</span>`;
+        b.innerHTML = `
+          <div class="model-card-head">
+            <strong>${m.label}</strong>
+            <em class="model-mini-tag ${cached ? "cached" : "remote"}">${cached ? "已缓存" : "按需"}</em>
+          </div>
+          <span>${m.size}</span>
+        `;
         b.title = m.hint;
         b.addEventListener("click", () => {
           state.params[ctrl.key] = mKey;
           renderControls();
           refreshInspectorYamlAndCli();
-          if (ppl.category === "image") runCurrentImagePipeline();
+          if (ppl.category === "image") {
+            if (!state.awaitingModelDownload || isModelCached(mKey)) {
+              runCurrentImagePipeline();
+            } else {
+              updateModelPromptOverlay();
+            }
+          }
         });
         grid.appendChild(b);
       }
@@ -554,7 +724,7 @@ function renderControls() {
           state.params[ctrl.key] = hex;
           renderControls();
           refreshInspectorYamlAndCli();
-          if (ppl.category === "image") runCurrentImagePipeline();
+          if (ppl.category === "image" && !state.awaitingModelDownload) runCurrentImagePipeline();
         });
         row.appendChild(b);
       }
@@ -572,7 +742,7 @@ function renderControls() {
       cb.addEventListener("change", () => {
         state.params[ctrl.key] = cb.checked;
         refreshInspectorYamlAndCli();
-        if (ppl.category === "image") runCurrentImagePipeline();
+        if (ppl.category === "image" && !state.awaitingModelDownload) runCurrentImagePipeline();
       });
     }
 
@@ -581,24 +751,36 @@ function renderControls() {
 }
 
 /* ==========================================================
-   RUN IMAGE PIPELINE
+   RUN REAL LMFLOW WASM + ONNX IMAGE PIPELINE
    ========================================================== */
 async function runCurrentImagePipeline() {
   if (!state.ppl || state.ppl.category !== "image" || !state.sourceCanvas) return;
   const token = ++state.runToken;
   state.running = true;
+  state.awaitingModelDownload = false;
   state.timings = {};
   state.doneNodeIds = new Set(["in"]);
   state.activeNodeId = null;
 
+  $("modelPromptOverlay").classList.add("hidden");
   const banner = $("progressBanner");
+  const barTrack = $("progressBarTrack");
+  const barFill = $("progressBarFill");
   banner.classList.remove("hidden");
-  $("progressText").textContent = `正在执行 ${state.ppl.name}…`;
+  barTrack.classList.add("hidden");
+  barFill.style.width = "0%";
+  $("progressText").textContent = `正在通过 LMFlow WASM 执行 ${state.ppl.name}…`;
 
   try {
-    const out = await runPreviewPipeline(state.ppl, state.sourceCanvas, state.params, (evt) => {
+    const out = await runStudioPipeline(state.ppl, state.sourceCanvas, state.params, (evt) => {
       if (token !== state.runToken) return;
       if (evt.stage) $("progressText").textContent = evt.stage;
+      if (evt.download && typeof evt.download.percent === "number") {
+        barTrack.classList.remove("hidden");
+        barFill.style.width = `${Math.min(100, Math.max(2, evt.download.percent))}%`;
+      } else if (evt.nodeId && evt.nodeId !== "onnx") {
+        barTrack.classList.add("hidden");
+      }
       if (evt.nodeId) {
         if (evt.done) {
           state.doneNodeIds.add(evt.nodeId);
@@ -614,21 +796,33 @@ async function runCurrentImagePipeline() {
     state.resultCanvas = out.resultCanvas;
     state.maskCanvas = out.maskCanvas || null;
     state.timings = out.timings || state.timings;
+    state.lastRunMeta = {
+      engineLabel: out.engineLabel,
+      ep: out.ep,
+      steps: out.steps,
+      cacheHit: out.cacheHit,
+      abiVersion: out.abiVersion,
+    };
     state.activeNodeId = null;
     for (const n of state.ppl.dag?.nodes || []) state.doneNodeIds.add(n.id);
 
     const totalMs = Object.values(state.timings).reduce((a, b) => a + Number(b || 0), 0);
-    $("afterTag").textContent = `${state.ppl.shortName} · ${totalMs.toFixed(1)} ms`;
+    const cacheTag = out.cacheHit ? " · 蒙版缓存" : "";
+    $("afterTag").textContent = `${state.ppl.shortName} · ${totalMs.toFixed(1)} ms (${out.ep}${cacheTag})`;
 
+    updateRuntimeBadgeUi();
+    renderControls();
     drawAfterCanvas();
     refreshInspector();
   } catch (err) {
     console.error(err);
     showToast("管线执行出错：" + (err?.message || err));
+    updateModelPromptOverlay();
   } finally {
     if (token === state.runToken) {
       state.running = false;
       banner.classList.add("hidden");
+      barTrack.classList.add("hidden");
     }
   }
 }
@@ -647,8 +841,10 @@ function renderDagInspector() {
 
 function refreshInspectorYamlAndCli() {
   if (!state.ppl) return;
+  const w = state.sourceCanvas?.width || 900;
+  const h = state.sourceCanvas?.height || 600;
   $("yamlSummaryText").textContent = state.ppl.dag?.summary || state.ppl.yamlPath;
-  $("yamlCode").textContent = hydrateYaml(state.ppl, state.params);
+  $("yamlCode").textContent = hydrateYaml(state.ppl, state.params, { width: w, height: h });
 
   const overrides = Object.entries(state.params)
     .slice(0, 4)
@@ -662,6 +858,26 @@ function refreshInspectorYamlAndCli() {
 }
 
 function renderTimingInspector() {
+  const summary = $("timingSummaryBar");
+  summary.innerHTML = "";
+  if (state.lastRunMeta) {
+    const totalMs = Object.values(state.timings).reduce((a, b) => a + Number(b || 0), 0);
+    const pills = [
+      { text: `引擎: ${state.lastRunMeta.engineLabel}`, hi: true },
+      { text: `总耗时: ${totalMs.toFixed(1)} ms`, hi: false },
+      { text: `LMFlow Pump: ${state.lastRunMeta.steps} steps`, hi: false },
+    ];
+    if (state.lastRunMeta.cacheHit) {
+      pills.push({ text: "ONNX 蒙版缓存命中 (0 ms)", hi: true });
+    }
+    for (const p of pills) {
+      const span = document.createElement("span");
+      span.className = "timing-pill" + (p.hi ? " highlight" : "");
+      span.textContent = p.text;
+      summary.appendChild(span);
+    }
+  }
+
   const list = $("timingList");
   list.innerHTML = "";
   const nodes = (state.ppl?.dag?.nodes || []).filter((n) => n.kind !== "io");
@@ -669,7 +885,13 @@ function renderTimingInspector() {
     const ms = state.timings[n.id];
     const card = document.createElement("div");
     card.className = "timing-card";
-    card.innerHTML = `<span>${n.title} <em class="mono-dim">(${n.kernel})</em></span><strong>${ms !== undefined ? Number(ms).toFixed(1) + " ms" : "--"}</strong>`;
+    const valStr =
+      ms === 0 && state.lastRunMeta?.cacheHit && (n.id === "pre" || n.id === "onnx")
+        ? "cached"
+        : ms !== undefined
+        ? Number(ms).toFixed(2) + " ms"
+        : "--";
+    card.innerHTML = `<span>${n.title} <em class="mono-dim">(${n.kernel})</em></span><strong>${valStr}</strong>`;
     list.appendChild(card);
   }
 }
@@ -684,7 +906,6 @@ function refreshInspector() {
    EVENT WIRING
    ========================================================== */
 function wireEvents() {
-  // Brand link & back button use pushState
   $("galleryBrandLink").addEventListener("click", (e) => {
     e.preventDefault();
     navigateTo(null);
@@ -694,7 +915,6 @@ function wireEvents() {
     navigateTo(null);
   });
 
-  // Gallery filter tabs & search
   $("galleryTabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".cat-pill");
     if (!btn) return;
@@ -706,7 +926,6 @@ function wireEvents() {
     renderGallery();
   });
 
-  // Gallery card clicks & URL copy
   $("pplGrid").addEventListener("click", (e) => {
     const copyBtn = e.target.closest("[data-copy-slug]");
     if (copyBtn) {
@@ -717,13 +936,12 @@ function wireEvents() {
     }
     const openEl = e.target.closest("[data-open]");
     if (openEl) {
-      if (e.metaKey || e.ctrlKey || e.shiftKey) return; // allow open in new tab
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
       e.preventDefault();
       navigateTo(openEl.dataset.open);
     }
   });
 
-  // Share buttons on direct PPL page
   $("copyCleanShareBtn").addEventListener("click", () => {
     if (!state.ppl) return;
     copyText(buildShareUrl(state.ppl.slug), `已复制分享链接：/studio/${state.ppl.slug}`);
@@ -735,7 +953,6 @@ function wireEvents() {
     copyText(shareUrl, "已复制带当前参数的直达分享链接");
   });
 
-  // Image upload & drag-drop
   $("uploadTriggerBtn").addEventListener("click", () => $("fileInput").click());
   $("fileInput").addEventListener("change", (e) => {
     if (e.target.files?.[0]) loadUserImageFile(e.target.files[0]);
@@ -760,7 +977,6 @@ function wireEvents() {
     if (f) loadUserImageFile(f);
   });
 
-  // Split slider dragging
   let dragging = false;
   const updateSlider = (clientX) => {
     const rect = $("compareFrame").getBoundingClientRect();
@@ -780,7 +996,6 @@ function wireEvents() {
     dragging = false;
   });
 
-  // View segmented toggle
   $("viewSegmented").addEventListener("click", (e) => {
     const btn = e.target.closest(".seg-btn");
     if (!btn) return;
@@ -789,12 +1004,14 @@ function wireEvents() {
     drawAfterCanvas();
   });
 
-  // Primary CTA & Export PNG
+  $("modelPromptRunBtn").addEventListener("click", () => {
+    runCurrentImagePipeline();
+  });
+
   $("generateBtn").addEventListener("click", () => {
     if (!state.ppl) return;
     if (state.ppl.category === "video") {
-      openBackendModal();
-      showToast("请先配置并连通本地或服务端 lmflow bin 后端网关");
+      copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), "已复制原生 lmflow CLI 命令");
       return;
     }
     runCurrentImagePipeline();
@@ -802,7 +1019,10 @@ function wireEvents() {
 
   $("exportBtn").addEventListener("click", () => {
     const target = state.viewMode === "alpha" && state.maskCanvas ? state.maskCanvas : state.resultCanvas;
-    if (!target || !state.ppl) return;
+    if (!target || !state.ppl) {
+      showToast("请先点击生成结果后再导出 PNG");
+      return;
+    }
     const a = document.createElement("a");
     a.href = target.toDataURL("image/png");
     a.download = `lmflow-${state.ppl.slug}.png`;
@@ -810,7 +1030,7 @@ function wireEvents() {
     showToast(`已导出 lmflow-${state.ppl.slug}.png`);
   });
 
-  // Video file drop & selection
+  // Video local preview & CLI copy
   const openVideoFile = (file) => {
     if (!file) return;
     const url = URL.createObjectURL(file);
@@ -829,9 +1049,11 @@ function wireEvents() {
     e.preventDefault();
     if (e.dataTransfer?.files?.[0]) openVideoFile(e.dataTransfer.files[0]);
   });
-  $("configBackendInlineBtn").addEventListener("click", openBackendModal);
+  $("copyVideoCliTopBtn").addEventListener("click", () => {
+    copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), "已复制原生 lmflow CLI 命令");
+  });
   $("copyVideoCliBtn").addEventListener("click", () => {
-    copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), "已复制 lmflow CLI 命令");
+    copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), "已复制原生 lmflow CLI 命令");
   });
 
   // Inspector drawer tabs & collapse
@@ -857,40 +1079,23 @@ function wireEvents() {
     copyText($("inspectorCliCode").textContent.replace(/^\$\s*/, ""), "已复制 CLI 运行命令");
   });
 
-  // Runtime / Backend modal
-  $("galleryRuntimeBtn").addEventListener("click", openBackendModal);
-  $("pplRuntimeBtn").addEventListener("click", openBackendModal);
-  $("closeBackendModalBtn").addEventListener("click", closeBackendModal);
-  $("backendModal").addEventListener("click", (e) => {
-    if (e.target === $("backendModal")) closeBackendModal();
+  // Runtime & Model Cache modal
+  $("galleryRuntimeBtn").addEventListener("click", openRuntimeModal);
+  $("pplRuntimeBtn").addEventListener("click", openRuntimeModal);
+  $("closeRuntimeModalBtn").addEventListener("click", closeRuntimeModal);
+  $("okRuntimeModalBtn").addEventListener("click", closeRuntimeModal);
+  $("runtimeModal").addEventListener("click", (e) => {
+    if (e.target === $("runtimeModal")) closeRuntimeModal();
   });
-  document.querySelectorAll(".engine-opt").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.runtimeMode = btn.dataset.engine;
-      document.querySelectorAll(".engine-opt").forEach((b) => b.classList.toggle("active", b === btn));
-    });
-  });
-  $("pingBackendBtn").addEventListener("click", async () => {
-    const url = $("backendUrlInput").value.trim().replace(/\/$/, "");
-    $("backendStatusText").textContent = "正在检测 " + url + "/health …";
+  $("clearModelCacheBtn").addEventListener("click", async () => {
     try {
-      const resp = await fetch(url + "/health", { signal: AbortSignal.timeout(3000) });
-      if (resp.ok) {
-        $("backendStatusText").textContent = "已连通 lmflow 后端网关！";
-      } else {
-        $("backendStatusText").textContent = `网关返回 HTTP ${resp.status}`;
-      }
-    } catch {
-      $("backendStatusText").textContent = "未检测到运行中的后端服务（图像 PPL 可继续使用 Browser WASM 本地执行）。";
+      await clearStudioModelCache();
+      renderRuntimeModal();
+      renderControls();
+      showToast("已清空浏览器 ONNX 模型缓存");
+    } catch (err) {
+      showToast("清空缓存失败：" + (err?.message || err));
     }
-  });
-  $("saveBackendBtn").addEventListener("click", () => {
-    state.backendUrl = $("backendUrlInput").value.trim() || "http://127.0.0.1:8787";
-    localStorage.setItem("lmflow_studio_runtime", state.runtimeMode);
-    localStorage.setItem("lmflow_studio_backend", state.backendUrl);
-    updateRuntimeBadgeUi(state.runtimeMode);
-    closeBackendModal();
-    showToast(`运行引擎已切换为 ${state.runtimeMode === "backend" ? "lmflow bin 后端" : "Browser WASM"}`);
   });
 
   window.addEventListener("popstate", () => {
@@ -898,21 +1103,25 @@ function wireEvents() {
   });
 }
 
-function openBackendModal() {
-  $("backendUrlInput").value = state.backendUrl;
-  document.querySelectorAll(".engine-opt").forEach((b) => {
-    b.classList.toggle("active", b.dataset.engine === state.runtimeMode);
-  });
-  $("backendModal").classList.remove("hidden");
-}
-
-function closeBackendModal() {
-  $("backendModal").classList.add("hidden");
-}
-
 // Boot!
 $("galleryBrandLink").href = getBasePath();
 $("backToGalleryBtn").href = getBasePath();
 wireEvents();
-updateRuntimeBadgeUi(state.runtimeMode);
 syncRouteView(detectRouteSlug());
+
+// Initialize Rust LMFlow WASM engine in background worker immediately
+initStudioEngine()
+  .then(() => {
+    updateRuntimeBadgeUi();
+    if (state.ppl && isAiMattingPpl(state.ppl)) {
+      renderControls();
+      const modelId = state.params.model || state.ppl.defaults?.model || "modnet_q8";
+      if (state.awaitingModelDownload && isModelCached(modelId)) {
+        runCurrentImagePipeline();
+      }
+    }
+  })
+  .catch((err) => {
+    console.error("[studio] WASM engine init failed:", err);
+    showToast("LMFlow WASM 初始化失败：" + (err?.message || err));
+  });

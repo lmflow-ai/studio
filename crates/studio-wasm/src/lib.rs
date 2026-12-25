@@ -17,7 +17,7 @@ use lmflow::{register_kernel, DotView, Error, Graph, Timestamp};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
-use crate::buffer::{make_f32_tensor, make_rgba, read_f32_tensor, read_rgba};
+use crate::buffer::{make_f32_tensor, make_rgba, read_f32_tensor, read_gray, read_rgba};
 
 const AUTO_DELEGATING_EXECUTOR: &str = "__studio_delegating";
 
@@ -200,11 +200,12 @@ fn run_postprocess_graph_inner(
     matte: &[f32],
     matte_w: usize,
     matte_h: usize,
-) -> lmflow::Result<(Vec<u8>, usize, usize, GraphTelemetry)> {
+) -> lmflow::Result<(Vec<u8>, Option<Vec<u8>>, usize, usize, GraphTelemetry)> {
     register_all_kernels();
     let cfg = prepare_wasm_config(yaml)?;
     let graph = Graph::from_config(cfg)?;
     let out = graph.add_poller("out")?;
+    let alpha_poller = graph.add_poller("refined_alpha").ok();
     graph.start()?;
 
     let rgba_pkt = make_rgba(width, height, rgba)?.at(Timestamp(0));
@@ -222,8 +223,12 @@ fn run_postprocess_graph_inner(
         .try_next()
         .ok_or_else(|| Error::Kernel("postprocess graph produced no packet on port `out`".into()))?;
     let (ow, oh, bytes) = read_rgba(&out_pkt)?;
+    let alpha_bytes = alpha_poller.and_then(|p| {
+        p.try_next()
+            .and_then(|pkt| read_gray(&pkt).ok().map(|(_, _, b)| b.to_vec()))
+    });
     let telemetry = collect_telemetry(&graph, steps);
-    Ok((bytes.to_vec(), ow, oh, telemetry))
+    Ok((bytes.to_vec(), alpha_bytes, ow, oh, telemetry))
 }
 
 fn map_err(err: Error) -> JsValue {
@@ -325,7 +330,7 @@ pub fn run_postprocess_graph(
     matte_w: u32,
     matte_h: u32,
 ) -> std::result::Result<JsValue, JsValue> {
-    let (out_bytes, ow, oh, telemetry) = run_postprocess_graph_inner(
+    let (out_bytes, alpha_bytes, ow, oh, telemetry) = run_postprocess_graph_inner(
         yaml,
         rgba,
         width as usize,
@@ -339,6 +344,10 @@ pub fn run_postprocess_graph(
     let res = Object::new();
     let arr = Uint8Array::from(out_bytes.as_slice());
     Reflect::set(&res, &JsValue::from_str("rgba"), &arr)?;
+    if let Some(alpha) = alpha_bytes {
+        let alpha_arr = Uint8Array::from(alpha.as_slice());
+        Reflect::set(&res, &JsValue::from_str("alpha"), &alpha_arr)?;
+    }
     Reflect::set(&res, &JsValue::from_str("width"), &JsValue::from(ow as u32))?;
     Reflect::set(&res, &JsValue::from_str("height"), &JsValue::from(oh as u32))?;
     Reflect::set(
@@ -539,7 +548,7 @@ nodes:
 input_ports: [rgba, matte]
 output_ports: [out]
 "#;
-        let (mat_out, mw, mh, mat_tele) =
+        let (mat_out, _mat_alpha, mw, mh, mat_tele) =
             run_postprocess_graph_inner(matting_yaml, &rgba, w, h, &matte, 32, 32).unwrap();
         assert_eq!((mw, mh), (w, h));
         assert!(mat_tele.stats_json.contains("StudioGuidedRefine"));
@@ -570,13 +579,14 @@ nodes:
     executor: wasm
     input_ports: [refined_alpha]
     output_ports: [out]
-    options: { fg_color: "#000000", bg_mode: transparent }
+    options: { fg_color: "#000000", bg_preset: "transparent", contrast: 1.0 }
 input_ports: [rgba, matte]
-output_ports: [out]
+output_ports: [out, refined_alpha]
 "##;
-        let (sil_out, sw, sh, sil_tele) =
+        let (sil_out, sil_alpha, sw, sh, sil_tele) =
             run_postprocess_graph_inner(sil_yaml, &rgba, w, h, &matte, 32, 32).unwrap();
         assert_eq!((sw, sh), (w, h));
+        assert_eq!(sil_alpha.as_ref().map(Vec::len), Some(w * h));
         assert!(sil_tele.stats_json.contains("StudioSilhouetteCompose"));
         let center = ((h / 2) * w + (w / 2)) * 4;
         assert_eq!(&sil_out[center..center + 3], &[0, 0, 0]);

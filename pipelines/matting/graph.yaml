@@ -1,15 +1,18 @@
 # LMFlow Studio — Preset PPL: AI Matting (/studio/matting)
 # Model: {{model}}
+stats: full
 executors:
   - { name: web, type: DelegatingExecutor }
 input_ports: [rgba, matte]
-output_ports: [out]
+output_ports: [out, refined_alpha]
 nodes:
   - name: upsample
     kernel: StudioMatteUpsample
     executor: web
     input_ports: [matte, rgba]
     output_ports: [soft_alpha]
+    options:
+      auto_normalize: {{auto_normalize}}
   - name: refine
     kernel: StudioGuidedRefine
     executor: web

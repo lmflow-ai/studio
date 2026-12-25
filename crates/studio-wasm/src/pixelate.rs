@@ -89,6 +89,27 @@ const PALETTE_PASTEL: &[[u8; 3]] = &[
     [250, 248, 245],
 ];
 
+const PALETTE_VAPORWAVE: &[[u8; 3]] = &[
+    [26, 16, 51],
+    [67, 35, 113],
+    [156, 54, 181],
+    [255, 107, 157],
+    [255, 184, 108],
+    [100, 223, 223],
+    [160, 231, 229],
+    [255, 245, 247],
+];
+
+const PALETTE_WARM: &[[u8; 3]] = &[
+    [28, 20, 18],
+    [74, 46, 36],
+    [138, 80, 52],
+    [199, 125, 76],
+    [234, 182, 118],
+    [246, 226, 184],
+    [253, 248, 236],
+];
+
 const PALETTE_MONO: &[[u8; 3]] = &[
     [16, 16, 20],
     [88, 90, 98],
@@ -109,7 +130,9 @@ impl Kernel for StudioDownsample {
     }
 
     fn initialize(&mut self, cc: &mut KernelCtx) -> Result<()> {
-        self.pixel_size = cc.option_i64("pixel_size", 8).clamp(2, 64) as usize;
+        let bs = cc.option_i64("block_size", -1);
+        let ps = if bs > 0 { bs } else { cc.option_i64("pixel_size", 8) };
+        self.pixel_size = ps.clamp(2, 64) as usize;
         Ok(())
     }
 
@@ -291,6 +314,8 @@ impl Kernel for StudioPaletteQuantize {
             "pico8" => PALETTE_PICO8,
             "nes" => PALETTE_NES,
             "cyberpunk" => PALETTE_CYBERPUNK,
+            "vaporwave" => PALETTE_VAPORWAVE,
+            "warm" => PALETTE_WARM,
             "pastel" => PALETTE_PASTEL,
             "mono" => PALETTE_MONO,
             _ => {
@@ -347,10 +372,19 @@ impl Kernel for StudioNearestUpscale {
     }
 
     fn initialize(&mut self, cc: &mut KernelCtx) -> Result<()> {
-        self.pixel_size = cc.option_i64("pixel_size", 8).clamp(2, 64) as usize;
+        let bs = cc.option_i64("block_size", -1);
+        let ps = if bs > 0 { bs } else { cc.option_i64("pixel_size", 8) };
+        self.pixel_size = ps.clamp(2, 64) as usize;
         self.target_width = cc.option_i64("target_width", 0).max(0) as usize;
         self.target_height = cc.option_i64("target_height", 0).max(0) as usize;
-        self.grid_lines = cc.option_f64("grid_lines", 0.0).clamp(0.0, 0.5) as f32;
+        let gl_f = cc.option_f64("grid_lines", -1.0);
+        self.grid_lines = if gl_f >= 0.0 {
+            gl_f.clamp(0.0, 0.5) as f32
+        } else if cc.option_bool("grid_lines", false) {
+            0.22
+        } else {
+            0.0
+        };
         Ok(())
     }
 

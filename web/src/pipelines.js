@@ -1,4 +1,7 @@
 import { PIPELINES as RAW_PIPELINES } from "virtual:studio-pipelines";
+import { AI_MODELS, computeModelInputDims } from "./models.js";
+
+export { AI_MODELS, computeModelInputDims };
 
 export const PALETTE_PRESETS = {
   adaptive: { label: "自动色板", colors: null },
@@ -38,23 +41,6 @@ export const PALETTE_PRESETS = {
   },
 };
 
-export const AI_MODELS = {
-  modnet_q8: {
-    label: "MODNet 轻量",
-    size: "6.6 MB",
-    hint: "人像速度极快，适合浏览器本地直跑",
-  },
-  modnet_fp32: {
-    label: "MODNet 高精",
-    size: "25.9 MB",
-    hint: "FP32 精度更高，适合 WebGPU 或后端 GPU",
-  },
-  rmbg14_q8: {
-    label: "RMBG-1.4 通用",
-    size: "44.4 MB",
-    hint: "通用主体抠像（人物 / 宠物 / 商品 / 动漫）",
-  },
-};
 
 export const PIPELINES = RAW_PIPELINES.map((p) => ({
   ...p,
@@ -72,11 +58,20 @@ export function isControlVisible(ctrl, params) {
   return params[ctrl.visibleWhen.key] === ctrl.visibleWhen.equals;
 }
 
-export function hydrateYaml(ppl, params) {
+export function hydrateYaml(ppl, params, extra = {}) {
   const tpl = ppl.yamlTemplate || "";
-  return tpl.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
-    const val = params[key] !== undefined ? params[key] : ppl.defaults?.[key];
-    return val === undefined ? "" : String(val);
+  const modelSpec = AI_MODELS[params?.model || ppl.defaults?.model];
+  const fallbackExtra = {
+    width: extra.width ?? 0,
+    height: extra.height ?? 0,
+    auto_normalize: extra.auto_normalize ?? Boolean(modelSpec?.autoNormalize),
+  };
+  return tpl.replace(/{{s*([a-zA-Z0-9_]+)s*}}/g, (_, key) => {
+    if (extra[key] !== undefined) return String(extra[key]);
+    if (params?.[key] !== undefined) return String(params[key]);
+    if (ppl.defaults?.[key] !== undefined) return String(ppl.defaults[key]);
+    if (fallbackExtra[key] !== undefined) return String(fallbackExtra[key]);
+    return "";
   });
 }
 

@@ -1,4 +1,5 @@
 # LMFlow Studio — Preset PPL: Pixelate (/studio/pixelate)
+stats: full
 executors:
   - { name: web, type: DelegatingExecutor }
 input_ports: [rgba]
@@ -27,4 +28,6 @@ nodes:
     output_ports: [out]
     options:
       block_size: {{block_size}}
+      target_width: {{width}}
+      target_height: {{height}}
       grid_lines: {{grid_lines}}
