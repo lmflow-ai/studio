@@ -110,8 +110,9 @@ pre {
   border-radius: 9px;
   display: grid;
   place-items: center;
-  background: rgba(99, 102, 241, 0.18);
-  border: 1px solid rgba(129, 140, 248, 0.42);
+  background: #0f172a;
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  overflow: hidden;
 }
 
 .category-tabs {
