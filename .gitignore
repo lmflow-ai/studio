@@ -1,0 +1,16 @@
+# Build artifacts
+/target/
+/dist/
+/web/src/wasm-pkg/
+/web/public/ort/
+
+# Dependencies & caches
+node_modules/
+.npm-cache/
+.cargo-home/
+*.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

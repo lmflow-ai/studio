@@ -1,0 +1,30 @@
+# LMFlow Studio — Preset PPL: Hair-Level Silhouette (/studio/silhouette)
+# Model: {{model}}
+executors:
+  - { name: web, type: DelegatingExecutor }
+input_ports: [rgba, matte]
+output_ports: [out]
+nodes:
+  - name: upsample
+    kernel: StudioMatteUpsample
+    executor: web
+    input_ports: [matte, rgba]
+    output_ports: [soft_alpha]
+  - name: refine
+    kernel: StudioGuidedRefine
+    executor: web
+    input_ports: [rgba, soft_alpha]
+    output_ports: [refined_alpha]
+    options:
+      radius: {{refine_radius}}
+      eps: 0.001
+      feather: {{feather}}
+  - name: silhouette
+    kernel: StudioSilhouetteCompose
+    executor: web
+    input_ports: [refined_alpha]
+    output_ports: [out]
+    options:
+      fg_color: "{{fg_color}}"
+      bg_preset: "{{bg_preset}}"
+      contrast: {{contrast}}

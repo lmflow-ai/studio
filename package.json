@@ -1,0 +1,22 @@
+{
+  "name": "lmflow-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LMFlow Studio — Browser-native WASM + WebGPU dataflow studio powered by LMFlow",
+  "type": "module",
+  "scripts": {
+    "sync:ort": "node scripts/sync-ort.mjs",
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "test:rust": "cargo test --manifest-path crates/studio-wasm/Cargo.toml",
+    "dev": "vite",
+    "build": "vite build",
+    "build:full": "npm run sync:ort && npm run build:wasm && vite build",
+    "preview": "vite preview --port 4173"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.21.0"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  }
+}

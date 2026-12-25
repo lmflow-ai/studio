@@ -1,0 +1,166 @@
+{
+  "slug": "video-silhouette",
+  "order": 5,
+  "name": "视频发丝剪影 PPL",
+  "shortName": "视频发丝剪影",
+  "category": "video",
+  "categoryLabel": "视频",
+  "featured": false,
+  "runtimeBadge": "lmflow bin 后端",
+  "runtimeTone": "amber",
+  "runtimes": [
+    "backend"
+  ],
+  "defaultRuntime": "backend",
+  "nodeCountLabel": "5 节点 · 视频",
+  "supportsMaskView": false,
+  "defaultSample": null,
+  "summary": "连接本地或服务端 lmflow CLI 引擎，支持整段视频逐帧抠像、发丝精修与重编码。",
+  "heroTitle": "视频逐帧发丝剪影管线（lmflow bin 后端）",
+  "heroDesc": "通过轻量 HTTP 网关调用原生 lmflow CLI 执行 FFmpeg 抽帧、批量推理与视频重编码，页面同样由 GitHub Pages 托管。",
+  "cliExample": "lmflow run pipelines/video-silhouette/graph.yaml -- input=clip.mp4 output=silhouette.mp4 fps=30",
+  "defaults": {
+    "model": "modnet_fp32",
+    "bg_preset": "sunset",
+    "fg_color": "#090b10",
+    "fps": 30,
+    "refine_radius": 4,
+    "crf": 18
+  },
+  "controls": [
+    {
+      "key": "model",
+      "type": "model",
+      "label": "后端推理模型（ONNX / TensorRT）"
+    },
+    {
+      "key": "bg_preset",
+      "type": "chips",
+      "label": "视频背景风格",
+      "options": [
+        {
+          "value": "sunset",
+          "label": "日落暖橙"
+        },
+        {
+          "value": "film",
+          "label": "极简暖白"
+        },
+        {
+          "value": "neon",
+          "label": "深海蓝紫"
+        },
+        {
+          "value": "green",
+          "label": "绿幕导出"
+        }
+      ]
+    },
+    {
+      "key": "fg_color",
+      "type": "swatches",
+      "label": "剪影主色",
+      "swatches": [
+        "#090b10",
+        "#1e1b4b",
+        "#7f1d1d",
+        "#0f766e",
+        "#f8fafc"
+      ]
+    },
+    {
+      "key": "fps",
+      "type": "range",
+      "label": "输出帧率 (FPS)",
+      "min": 15,
+      "max": 60,
+      "step": 5,
+      "unit": "fps"
+    },
+    {
+      "key": "refine_radius",
+      "type": "range",
+      "label": "发丝引导滤波半径",
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "unit": "px"
+    },
+    {
+      "key": "crf",
+      "type": "range",
+      "label": "H.264 编码画质 (CRF)",
+      "min": 14,
+      "max": 28,
+      "step": 1,
+      "unit": ""
+    }
+  ],
+  "dag": {
+    "summary": "原生后端视频流 · VideoDecode → HumanMatting → GuidedRefine → Silhouette → VideoEncode",
+    "nodes": [
+      {
+        "id": "decode",
+        "title": "视频抽帧",
+        "kernel": "FfmpegVideoDecode",
+        "kind": "io",
+        "x": 14,
+        "y": 50
+      },
+      {
+        "id": "matte",
+        "title": "AI 人像抠像",
+        "kernel": "HumanMattingKernel",
+        "kind": "onnx",
+        "x": 188,
+        "y": 50
+      },
+      {
+        "id": "refine",
+        "title": "发丝引导滤波",
+        "kernel": "MaskRefineKernel",
+        "kind": "lmflow",
+        "x": 368,
+        "y": 50
+      },
+      {
+        "id": "sil",
+        "title": "剪影渲染",
+        "kernel": "BlackSilhouetteKernel",
+        "kind": "lmflow",
+        "x": 544,
+        "y": 50
+      },
+      {
+        "id": "encode",
+        "title": "视频重编码",
+        "kernel": "FfmpegVideoEncode",
+        "kind": "io",
+        "x": 716,
+        "y": 50
+      }
+    ],
+    "edges": [
+      {
+        "from": "decode",
+        "to": "matte",
+        "port": "frame"
+      },
+      {
+        "from": "matte",
+        "to": "refine",
+        "port": "matte"
+      },
+      {
+        "from": "refine",
+        "to": "sil",
+        "port": "alpha"
+      },
+      {
+        "from": "sil",
+        "to": "encode",
+        "port": "out_frame"
+      }
+    ]
+  }
+}

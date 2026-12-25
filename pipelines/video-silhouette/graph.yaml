@@ -1,0 +1,47 @@
+# LMFlow Studio — Preset PPL: Video Silhouette (/studio/video-silhouette)
+# Execute locally or via Studio Gateway with native lmflow CLI:
+#   lmflow run pipelines/video-silhouette/graph.yaml -- input=clip.mp4 output=silhouette.mp4
+executors:
+  - { name: io, type: ThreadPoolExecutor, threads: 2 }
+  - { name: gpu, type: ThreadPoolExecutor, threads: 1 }
+input_ports: [video_path]
+output_ports: [output_path]
+nodes:
+  - name: decode
+    kernel: FfmpegVideoDecode
+    executor: io
+    input_ports: [video_path]
+    output_ports: [frame]
+    options:
+      fps: {{fps}}
+  - name: matte
+    kernel: HumanMattingKernel
+    executor: gpu
+    input_ports: [frame]
+    output_ports: [matte]
+    options:
+      model: "{{model}}"
+  - name: refine
+    kernel: MaskRefineKernel
+    executor: io
+    input_ports: [frame, matte]
+    output_ports: [alpha]
+    options:
+      radius: {{refine_radius}}
+      eps: 0.001
+  - name: silhouette
+    kernel: BlackSilhouetteKernel
+    executor: io
+    input_ports: [alpha]
+    output_ports: [out_frame]
+    options:
+      fg_color: "{{fg_color}}"
+      bg_preset: "{{bg_preset}}"
+  - name: encode
+    kernel: FfmpegVideoEncode
+    executor: io
+    input_ports: [out_frame]
+    output_ports: [output_path]
+    options:
+      fps: {{fps}}
+      crf: {{crf}}

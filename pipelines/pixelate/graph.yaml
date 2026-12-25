@@ -1,0 +1,30 @@
+# LMFlow Studio — Preset PPL: Pixelate (/studio/pixelate)
+executors:
+  - { name: web, type: DelegatingExecutor }
+input_ports: [rgba]
+output_ports: [out]
+nodes:
+  - name: downsample
+    kernel: StudioDownsample
+    executor: web
+    input_ports: [rgba]
+    output_ports: [small]
+    options:
+      block_size: {{block_size}}
+  - name: quantize
+    kernel: StudioPaletteQuantize
+    executor: web
+    input_ports: [small]
+    output_ports: [quant]
+    options:
+      palette: "{{palette}}"
+      colors: {{colors}}
+      dither: {{dither}}
+  - name: upscale
+    kernel: StudioNearestUpscale
+    executor: web
+    input_ports: [quant]
+    output_ports: [out]
+    options:
+      block_size: {{block_size}}
+      grid_lines: {{grid_lines}}

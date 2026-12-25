@@ -1,0 +1,43 @@
+# LMFlow Studio — Preset PPL: Cartoonize (/studio/cartoon)
+executors:
+  - { name: web, type: DelegatingExecutor }
+input_ports: [rgba]
+output_ports: [out]
+nodes:
+  - name: smooth
+    kernel: StudioEdgeSmooth
+    executor: web
+    input_ports: [rgba]
+    output_ports: [smoothed]
+    options:
+      radius: {{smooth_radius}}
+      passes: 2
+  - name: cel
+    kernel: StudioCelPosterize
+    executor: web
+    input_ports: [smoothed]
+    output_ports: [cel_rgba]
+    options:
+      levels: {{levels}}
+      saturation: {{saturation}}
+  - name: gray
+    kernel: StudioRgbaToGray
+    executor: web
+    input_ports: [rgba]
+    output_ports: [luma]
+  - name: ink
+    kernel: StudioEdgeInk
+    executor: web
+    input_ports: [luma]
+    output_ports: [edges]
+    options:
+      threshold: {{edge_threshold}}
+      ink_width: {{ink_width}}
+  - name: merge
+    kernel: StudioCartoonMerge
+    executor: web
+    input_ports: [cel_rgba, edges]
+    output_ports: [out]
+    options:
+      ink_opacity: {{ink_opacity}}
+      ink_color: "{{ink_color}}"

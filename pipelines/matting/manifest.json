@@ -1,0 +1,176 @@
+{
+  "slug": "matting",
+  "order": 3,
+  "name": "AI 抠像 PPL",
+  "shortName": "智能抠像",
+  "category": "image",
+  "categoryLabel": "图像 · AI",
+  "featured": false,
+  "runtimeBadge": "WASM + WebGPU",
+  "runtimeTone": "sky",
+  "runtimes": [
+    "wasm",
+    "backend"
+  ],
+  "defaultRuntime": "wasm",
+  "nodeCountLabel": "4 节点 · AI",
+  "supportsMaskView": true,
+  "defaultSample": "portrait",
+  "summary": "MODNet / RMBG ONNX 推理 + 发丝引导滤波，一键输出高清透明背景或背景替换。",
+  "heroTitle": "发丝级 AI 智能抠像",
+  "heroDesc": "提取连续软 Alpha 蒙版并执行 Guided Filter 发丝精修，支持透明 PNG、纯色、渐变与背景虚化。",
+  "cliExample": "lmflow run pipelines/matting/graph.yaml -- input=portrait.jpg bg_mode=transparent refine_radius=4",
+  "defaults": {
+    "model": "modnet_q8",
+    "bg_mode": "transparent",
+    "bg_color": "#6366f1",
+    "blur_radius": 14,
+    "refine_radius": 4,
+    "feather": 1
+  },
+  "controls": [
+    {
+      "key": "model",
+      "type": "model",
+      "label": "抠像模型"
+    },
+    {
+      "key": "bg_mode",
+      "type": "chips",
+      "label": "背景替换模式",
+      "options": [
+        {
+          "value": "transparent",
+          "label": "透明 PNG"
+        },
+        {
+          "value": "solid",
+          "label": "纯色背景"
+        },
+        {
+          "value": "gradient",
+          "label": "氛围渐变"
+        },
+        {
+          "value": "blur",
+          "label": "背景虚化"
+        }
+      ]
+    },
+    {
+      "key": "bg_color",
+      "type": "swatches",
+      "label": "纯色背景色",
+      "swatches": [
+        "#ffffff",
+        "#0f172a",
+        "#6366f1",
+        "#0ea5e9",
+        "#f43f5e",
+        "#10b981"
+      ],
+      "visibleWhen": {
+        "key": "bg_mode",
+        "equals": "solid"
+      }
+    },
+    {
+      "key": "blur_radius",
+      "type": "range",
+      "label": "背景虚化强度",
+      "min": 4,
+      "max": 28,
+      "step": 2,
+      "unit": "px",
+      "visibleWhen": {
+        "key": "bg_mode",
+        "equals": "blur"
+      }
+    },
+    {
+      "key": "refine_radius",
+      "type": "range",
+      "label": "GuidedFilter 精修半径",
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "unit": "px"
+    },
+    {
+      "key": "feather",
+      "type": "range",
+      "label": "边缘柔化羽化",
+      "min": 0,
+      "max": 3,
+      "step": 0.25,
+      "unit": "px"
+    }
+  ],
+  "dag": {
+    "summary": "混合异步图 · Preprocess → ONNX Matting → GuidedRefine → MatteCompose",
+    "nodes": [
+      {
+        "id": "pre",
+        "title": "尺寸归一化",
+        "kernel": "ResizeNormalize",
+        "kind": "lmflow",
+        "x": 16,
+        "y": 50
+      },
+      {
+        "id": "onnx",
+        "title": "AI 抠像推理",
+        "kernel": "ONNX Async Stage",
+        "kind": "onnx",
+        "x": 192,
+        "y": 50
+      },
+      {
+        "id": "upsample",
+        "title": "软 Alpha 上采样",
+        "kernel": "StudioMatteUpsample",
+        "kind": "lmflow",
+        "x": 374,
+        "y": 50
+      },
+      {
+        "id": "refine",
+        "title": "发丝引导滤波",
+        "kernel": "StudioGuidedRefine",
+        "kind": "lmflow",
+        "x": 548,
+        "y": 50
+      },
+      {
+        "id": "compose",
+        "title": "抠像合成",
+        "kernel": "StudioMatteCompose",
+        "kind": "lmflow",
+        "x": 718,
+        "y": 50
+      }
+    ],
+    "edges": [
+      {
+        "from": "pre",
+        "to": "onnx",
+        "port": "tensor"
+      },
+      {
+        "from": "onnx",
+        "to": "upsample",
+        "port": "matte"
+      },
+      {
+        "from": "upsample",
+        "to": "refine",
+        "port": "alpha"
+      },
+      {
+        "from": "refine",
+        "to": "compose",
+        "port": "refined"
+      }
+    ]
+  }
+}

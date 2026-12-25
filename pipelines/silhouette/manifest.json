@@ -1,0 +1,167 @@
+{
+  "slug": "silhouette",
+  "order": 4,
+  "name": "发丝剪影 PPL",
+  "shortName": "发丝级 AI 剪影",
+  "category": "image",
+  "categoryLabel": "图像 · 推荐",
+  "featured": true,
+  "runtimeBadge": "WASM + GuidedFilter",
+  "runtimeTone": "cyan",
+  "runtimes": [
+    "wasm",
+    "backend"
+  ],
+  "defaultRuntime": "wasm",
+  "nodeCountLabel": "4 节点 · 推荐",
+  "supportsMaskView": true,
+  "defaultSample": "portrait",
+  "summary": "无硬阈值软 Alpha 发丝保留，精致边缘过渡，一键生成纯黑/渐变背景艺术剪影海报。",
+  "heroTitle": "发丝级 AI 艺术剪影",
+  "heroDesc": "源自 LMFlow human_silhouette 示例：复用上游抠像 + GuidedFilter 精修子图，保留细腻发丝过渡。",
+  "cliExample": "lmflow run pipelines/silhouette/graph.yaml -- input=portrait.jpg bg_preset=sunset refine_radius=4",
+  "defaults": {
+    "model": "modnet_q8",
+    "fg_color": "#090b10",
+    "bg_preset": "sunset",
+    "refine_radius": 4,
+    "feather": 1,
+    "contrast": 1.1
+  },
+  "controls": [
+    {
+      "key": "model",
+      "type": "model",
+      "label": "抠像模型"
+    },
+    {
+      "key": "bg_preset",
+      "type": "chips",
+      "label": "剪影背景风格",
+      "options": [
+        {
+          "value": "sunset",
+          "label": "日落暖橙"
+        },
+        {
+          "value": "film",
+          "label": "极简暖白"
+        },
+        {
+          "value": "transparent",
+          "label": "透明 PNG"
+        },
+        {
+          "value": "neon",
+          "label": "深海蓝紫"
+        }
+      ]
+    },
+    {
+      "key": "fg_color",
+      "type": "swatches",
+      "label": "剪影主色",
+      "swatches": [
+        "#090b10",
+        "#1e1b4b",
+        "#7f1d1d",
+        "#0f766e",
+        "#f8fafc"
+      ]
+    },
+    {
+      "key": "refine_radius",
+      "type": "range",
+      "label": "发丝引导滤波半径 (radius)",
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "unit": "px"
+    },
+    {
+      "key": "feather",
+      "type": "range",
+      "label": "边缘柔化羽化 (feather)",
+      "min": 0,
+      "max": 3,
+      "step": 0.25,
+      "unit": "px"
+    },
+    {
+      "key": "contrast",
+      "type": "range",
+      "label": "轮廓紧致度",
+      "min": 0.8,
+      "max": 1.6,
+      "step": 0.05,
+      "unit": "×"
+    }
+  ],
+  "dag": {
+    "summary": "复用上游抠像 + GuidedRefine，末端替换为 SilhouetteCompose",
+    "nodes": [
+      {
+        "id": "pre",
+        "title": "尺寸归一化",
+        "kernel": "ResizeNormalize",
+        "kind": "lmflow",
+        "x": 16,
+        "y": 50
+      },
+      {
+        "id": "onnx",
+        "title": "AI 抠像推理",
+        "kernel": "ONNX Async Stage",
+        "kind": "onnx",
+        "x": 192,
+        "y": 50
+      },
+      {
+        "id": "upsample",
+        "title": "软 Alpha 上采样",
+        "kernel": "StudioMatteUpsample",
+        "kind": "lmflow",
+        "x": 374,
+        "y": 50
+      },
+      {
+        "id": "refine",
+        "title": "发丝引导滤波",
+        "kernel": "StudioGuidedRefine",
+        "kind": "lmflow",
+        "x": 548,
+        "y": 50
+      },
+      {
+        "id": "silhouette",
+        "title": "剪影合成",
+        "kernel": "StudioSilhouetteCompose",
+        "kind": "lmflow",
+        "x": 718,
+        "y": 50
+      }
+    ],
+    "edges": [
+      {
+        "from": "pre",
+        "to": "onnx",
+        "port": "tensor"
+      },
+      {
+        "from": "onnx",
+        "to": "upsample",
+        "port": "matte"
+      },
+      {
+        "from": "upsample",
+        "to": "refine",
+        "port": "alpha"
+      },
+      {
+        "from": "refine",
+        "to": "silhouette",
+        "port": "refined"
+      }
+    ]
+  }
+}

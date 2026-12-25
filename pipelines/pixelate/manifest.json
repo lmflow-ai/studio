@@ -1,0 +1,164 @@
+{
+  "slug": "pixelate",
+  "order": 1,
+  "name": "像素化 PPL",
+  "shortName": "像素化",
+  "category": "image",
+  "categoryLabel": "图像",
+  "featured": false,
+  "runtimeBadge": "WASM 本地",
+  "runtimeTone": "emerald",
+  "runtimes": [
+    "wasm",
+    "backend"
+  ],
+  "defaultRuntime": "wasm",
+  "nodeCountLabel": "3 节点 · 图像",
+  "supportsMaskView": false,
+  "defaultSample": "cat",
+  "summary": "网格下采样 + 复古色板量化 + Bayer 抖动，毫秒级纯浏览器本地生成像素艺术。",
+  "heroTitle": "复古像素艺术管线",
+  "heroDesc": "支持 Game Boy / PICO-8 / 赛博霓虹色板、Bayer 4×4 抖动与像素网格线。",
+  "cliExample": "lmflow run pipelines/pixelate/graph.yaml -- input=photo.png block_size=8 palette=pico8",
+  "defaults": {
+    "block_size": 8,
+    "palette": "adaptive",
+    "colors": 16,
+    "dither": true,
+    "grid_lines": false
+  },
+  "controls": [
+    {
+      "key": "block_size",
+      "type": "range",
+      "label": "像素块大小",
+      "min": 2,
+      "max": 28,
+      "step": 1,
+      "unit": "px"
+    },
+    {
+      "key": "palette",
+      "type": "chips",
+      "label": "调色板风格",
+      "options": [
+        {
+          "value": "adaptive",
+          "label": "自动色板"
+        },
+        {
+          "value": "gameboy",
+          "label": "Game Boy"
+        },
+        {
+          "value": "pico8",
+          "label": "PICO-8"
+        },
+        {
+          "value": "cyberpunk",
+          "label": "赛博霓虹"
+        },
+        {
+          "value": "vaporwave",
+          "label": "蒸汽波"
+        },
+        {
+          "value": "warm",
+          "label": "胶片暖调"
+        }
+      ]
+    },
+    {
+      "key": "colors",
+      "type": "range",
+      "label": "自适应色数",
+      "min": 4,
+      "max": 32,
+      "step": 2,
+      "unit": "色",
+      "visibleWhen": {
+        "key": "palette",
+        "equals": "adaptive"
+      }
+    },
+    {
+      "key": "dither",
+      "type": "toggle",
+      "label": "Bayer 4×4 有序抖动",
+      "hint": "让渐变过渡呈现复古点阵质感"
+    },
+    {
+      "key": "grid_lines",
+      "type": "toggle",
+      "label": "显示像素网格线",
+      "hint": "在像素块间叠加细腻分隔线"
+    }
+  ],
+  "dag": {
+    "summary": "线性流 · Downsample → PaletteQuantize → NearestUpscale",
+    "nodes": [
+      {
+        "id": "in",
+        "title": "输入图像",
+        "kernel": "rgba [H,W,4]",
+        "kind": "io",
+        "x": 16,
+        "y": 50
+      },
+      {
+        "id": "downsample",
+        "title": "网格下采样",
+        "kernel": "StudioDownsample",
+        "kind": "lmflow",
+        "x": 174,
+        "y": 50
+      },
+      {
+        "id": "quantize",
+        "title": "色板量化+抖动",
+        "kernel": "StudioPaletteQuantize",
+        "kind": "lmflow",
+        "x": 358,
+        "y": 50
+      },
+      {
+        "id": "upscale",
+        "title": "最近邻放大",
+        "kernel": "StudioNearestUpscale",
+        "kind": "lmflow",
+        "x": 544,
+        "y": 50
+      },
+      {
+        "id": "out",
+        "title": "像素结果",
+        "kernel": "out [H,W,4]",
+        "kind": "io",
+        "x": 718,
+        "y": 50
+      }
+    ],
+    "edges": [
+      {
+        "from": "in",
+        "to": "downsample",
+        "port": "rgba"
+      },
+      {
+        "from": "downsample",
+        "to": "quantize",
+        "port": "small"
+      },
+      {
+        "from": "quantize",
+        "to": "upscale",
+        "port": "quant"
+      },
+      {
+        "from": "upscale",
+        "to": "out",
+        "port": "out"
+      }
+    ]
+  }
+}

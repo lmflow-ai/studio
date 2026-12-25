@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LMFlow Studio — 预制算子管线广场</title>
+    <meta
+      name="description"
+      content="LMFlow Studio — 开箱即用的 LMFlow 预制算子管线库，每个 PPL 独立 URL 直达，纯浏览器 WASM 本地运行并支持连接 lmflow bin 后端。"
+    />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div class="ambient-glow ambient-1" aria-hidden="true"></div>
+    <div class="ambient-glow ambient-2" aria-hidden="true"></div>
+
+    <!-- ==========================================================
+         VIEW 1: STUDIO GALLERY (/studio/)
+         ========================================================== -->
+    <div id="galleryView" class="view-root hidden">
+      <header class="topbar">
+        <a id="galleryBrandLink" class="brand" href="./">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" width="22" height="22">
+              <rect x="3" y="4" width="8" height="6" rx="2" fill="#818cf8" />
+              <rect x="17" y="4" width="8" height="6" rx="2" fill="#22d3ee" />
+              <rect x="10" y="18" width="8" height="6" rx="2" fill="#38bdf8" />
+              <path d="M7 10v3c0 2 5 2 5 5M21 10v3c0 2-5 2-5 5" stroke="#94a3b8" stroke-width="1.5" fill="none" />
+            </svg>
+          </span>
+          <span class="brand-name">LMFlow Studio</span>
+        </a>
+
+        <nav class="category-tabs" id="galleryTabs" aria-label="PPL 分类筛选">
+          <button class="cat-pill active" data-cat="all" type="button">全部 PPL <span id="countAll">0</span></button>
+          <button class="cat-pill" data-cat="image" type="button">图像处理 <span id="countImage">0</span></button>
+          <button class="cat-pill" data-cat="video" type="button">视频处理 <span id="countVideo">0</span></button>
+        </nav>
+
+        <div class="topbar-right">
+          <label class="search-box">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="9" cy="9" r="6" />
+              <path d="M13.5 13.5L17 17" stroke-linecap="round" />
+            </svg>
+            <input id="gallerySearch" type="search" placeholder="搜索预制 PPL / 算子名…" autocomplete="off" />
+          </label>
+          <button class="runtime-pill" id="galleryRuntimeBtn" type="button" title="查看或配置运行引擎">
+            <span class="status-dot"></span>
+            <span class="runtime-label">Browser WASM</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="gallery-main">
+        <section class="gallery-hero">
+          <div class="hero-copy">
+            <h1>开箱即用的 LMFlow 算子管线库</h1>
+            <p>
+              点开任意卡片或直接分享子链接给用户 —— 图像管线纯浏览器 WASM 本地直跑，视频与重型管线可一键切换连接
+              <code>lmflow bin</code> 后端。
+            </p>
+          </div>
+          <div class="hero-stats">
+            <div class="stat-chip">
+              <strong id="statWasm" class="tone-emerald">4</strong>
+              <span>WASM 直跑</span>
+            </div>
+            <div class="stat-chip">
+              <strong id="statBackend" class="tone-amber">1</strong>
+              <span>后端视频</span>
+            </div>
+            <div class="stat-chip">
+              <strong class="tone-sky">0 后端</strong>
+              <span>Pages 托管</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="ppl-grid" id="pplGrid" aria-label="预制算子管线列表"></section>
+      </main>
+    </div>
+
+    <!-- ==========================================================
+         VIEW 2: DIRECT SHAREABLE PPL PAGE (/studio/<slug>)
+         ========================================================== -->
+    <div id="pplView" class="view-root hidden">
+      <header class="topbar ppl-topbar">
+        <div class="ppl-nav-left">
+          <a id="backToGalleryBtn" class="btn-ghost btn-back" href="./">
+            <span aria-hidden="true">←</span>
+            <span>Studio 广场</span>
+          </a>
+          <h1 id="pplTitle" class="ppl-page-title">发丝级 AI 剪影</h1>
+          <span id="pplRouteBadge" class="route-pill">/studio/silhouette</span>
+        </div>
+
+        <div class="topbar-right">
+          <button class="btn-share-top" id="copyCleanShareBtn" type="button">复制分享链接</button>
+          <button class="runtime-pill runtime-clickable" id="pplRuntimeBtn" type="button" title="切换 Browser WASM 或 lmflow bin 后端">
+            <span class="status-dot" id="pplRuntimeDot"></span>
+            <span class="runtime-label" id="pplRuntimeLabel">Browser WASM</span>
+            <span class="caret" aria-hidden="true">▾</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="workbench">
+        <!-- LEFT MAIN STAGE -->
+        <section class="stage-pane" id="stagePane">
+          <!-- IMAGE STAGE -->
+          <div id="imageStage" class="stage-inner">
+            <div class="stage-toolbar">
+              <div class="sample-strip">
+                <span class="strip-label">内置样例：</span>
+                <div class="sample-pills" id="samplePills"></div>
+                <button class="btn-upload-inline" id="uploadTriggerBtn" type="button">+ 拖入 / 选择本地图片</button>
+                <input id="fileInput" type="file" accept="image/*" hidden />
+              </div>
+
+              <div class="view-segmented" id="viewSegmented" role="tablist">
+                <button class="seg-btn active" data-view="compare" type="button">对比</button>
+                <button class="seg-btn" data-view="result" type="button">结果</button>
+                <button class="seg-btn" data-view="alpha" id="alphaViewBtn" type="button">Alpha</button>
+              </div>
+            </div>
+
+            <div class="canvas-stage" id="canvasStage">
+              <div class="compare-frame" id="compareFrame">
+                <canvas id="beforeCanvas"></canvas>
+                <div class="after-clip" id="afterClip">
+                  <canvas id="afterCanvas"></canvas>
+                </div>
+                <div class="split-line" id="splitLine">
+                  <div class="split-handle" aria-label="拖动对比滑块">◀ ▶</div>
+                </div>
+                <div class="corner-tag tag-left" id="beforeTag">原图</div>
+                <div class="corner-tag tag-right" id="afterTag">结果</div>
+              </div>
+
+              <div class="drop-overlay hidden" id="dropOverlay">
+                <div class="drop-box">松开即可载入本地图片</div>
+              </div>
+
+              <div class="progress-banner hidden" id="progressBanner">
+                <span class="spinner"></span>
+                <span id="progressText">正在执行管线…</span>
+              </div>
+            </div>
+
+            <div class="stage-footnote">
+              <span>支持直接拖放 JPG / PNG / WebP 本地图片 · 100% 浏览器本地执行，图片不离开你的设备</span>
+              <span id="stageMeta" class="mono-dim"></span>
+            </div>
+          </div>
+
+          <!-- VIDEO / BACKEND STAGE -->
+          <div id="videoStage" class="stage-inner hidden">
+            <div class="video-stage-card">
+              <div class="video-dropzone" id="videoDropzone">
+                <input id="videoFileInput" type="file" accept="video/mp4,video/webm,video/quicktime" hidden />
+                <div id="videoPlaceholder" class="video-placeholder">
+                  <div class="video-icon-badge">▶</div>
+                  <h3>拖入或选择本地视频文件（MP4 / WebM / MOV）</h3>
+                  <p>视频管线需要原生 FFmpeg 与 GPU/多线程解码，支持连接本地或服务端 <code>lmflow bin</code> 后端执行。</p>
+                  <div class="video-drop-actions">
+                    <button class="btn-primary-sm" id="chooseVideoBtn" type="button">选择视频文件</button>
+                    <button class="btn-outline-sm" id="configBackendInlineBtn" type="button">配置 lmflow 后端地址</button>
+                  </div>
+                </div>
+                <div id="videoPreviewWrap" class="video-preview-wrap hidden">
+                  <video id="videoPlayer" controls playsinline></video>
+                  <div class="video-file-bar">
+                    <span id="videoFileName" class="mono-dim"></span>
+                    <button class="btn-ghost" id="changeVideoBtn" type="button">更换视频</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="backend-cli-card">
+                <div class="backend-cli-head">
+                  <strong>使用原生 lmflow CLI 本地直接运行同一份管线：</strong>
+                  <button class="btn-ghost btn-xs" id="copyVideoCliBtn" type="button">复制命令</button>
+                </div>
+                <pre id="videoCliCode" class="cli-code"></pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- RIGHT PARAMETER SIDEBAR -->
+        <aside class="sidebar-pane">
+          <div class="sidebar-head">
+            <h2>管线参数</h2>
+            <span id="sidebarBadge" class="badge-indigo">4 节点</span>
+          </div>
+          <p id="sidebarDesc" class="sidebar-desc"></p>
+
+          <div class="controls-scroll" id="controlsContainer"></div>
+
+          <div class="sidebar-footer">
+            <button class="btn-primary-cta" id="generateBtn" type="button">生成效果</button>
+            <div class="sidebar-sub-actions">
+              <button class="btn-secondary" id="exportBtn" type="button">导出 PNG</button>
+              <button class="btn-secondary btn-cyan-text" id="copyParamShareBtn" type="button">分享当前参数</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <!-- BOTTOM COLLAPSIBLE READ-ONLY PIPELINE INSPECTOR -->
+      <section class="inspector-drawer" id="inspectorDrawer">
+        <div class="inspector-bar">
+          <div class="inspector-left">
+            <strong class="inspector-title">LMFlow Pipeline Inspector</strong>
+            <span id="inspectorYamlPath" class="inspector-path">pipelines/silhouette/graph.yaml (read-only preset)</span>
+          </div>
+
+          <div class="inspector-tabs" role="tablist">
+            <button class="insp-tab active" data-tab="dag" type="button">DAG 拓扑</button>
+            <button class="insp-tab" data-tab="yaml" type="button">Graph YAML</button>
+            <button class="insp-tab" data-tab="timing" type="button">节点耗时</button>
+          </div>
+
+          <button class="btn-toggle-insp" id="toggleInspectorBtn" type="button">
+            <span id="toggleInspectorText">收起面板</span>
+            <span id="toggleInspectorArrow" aria-hidden="true">▾</span>
+          </button>
+        </div>
+
+        <div class="inspector-body" id="inspectorBody">
+          <div class="insp-panel" id="tabDag">
+            <div class="dag-layout">
+              <div class="dag-svg-wrap" id="dagSvgContainer"></div>
+              <div class="cli-side-card">
+                <div class="cli-side-title">同一份 graph.yaml 也支持命令行 / 后端直接运行：</div>
+                <pre id="inspectorCliCode" class="cli-mini"></pre>
+                <div class="cli-side-foot">
+                  <span id="staticRouteNote" class="note-emerald"></span>
+                  <button class="btn-ghost btn-xs" id="copyCliBtn" type="button">复制 CLI</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-panel hidden" id="tabYaml">
+            <div class="yaml-toolbar">
+              <span id="yamlSummaryText" class="mono-dim"></span>
+              <button class="btn-ghost btn-xs" id="copyYamlBtn" type="button">复制 YAML</button>
+            </div>
+            <pre id="yamlCode" class="yaml-code"></pre>
+          </div>
+
+          <div class="insp-panel hidden" id="tabTiming">
+            <div id="timingList" class="timing-grid"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- BACKEND RUNTIME MODAL -->
+    <div id="backendModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="backendModalTitle">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="backendModalTitle">运行引擎配置</h3>
+          <button class="btn-ghost btn-xs" id="closeBackendModalBtn" type="button">关闭</button>
+        </div>
+        <div class="modal-body">
+          <div class="engine-options">
+            <button class="engine-opt active" data-engine="wasm" type="button">
+              <strong>Browser WASM（默认）</strong>
+              <span>零后端依赖，直接在浏览器内执行预制图像 PPL，适合 GitHub Pages。</span>
+            </button>
+            <button class="engine-opt" data-engine="backend" type="button">
+              <strong>lmflow bin 后端网关</strong>
+              <span>将当前 graph.yaml 与媒体文件发往本机或服务端 lmflow CLI 网关，支持视频与 GPU 插件。</span>
+            </button>
+          </div>
+
+          <div class="backend-endpoint-box">
+            <label for="backendUrlInput">后端网关地址（如本地 <code>http://127.0.0.1:8787</code>）</label>
+            <div class="endpoint-row">
+              <input id="backendUrlInput" type="url" placeholder="http://127.0.0.1:8787" />
+              <button class="btn-secondary" id="pingBackendBtn" type="button">测试连通</button>
+            </div>
+            <p id="backendStatusText" class="endpoint-hint">未连接后端时，图像 PPL 依然可以在浏览器本地无缝运行。</p>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn-primary-sm" id="saveBackendBtn" type="button">保存设置</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/src/app.js"></script>
+  </body>
+</html>

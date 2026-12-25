@@ -1,0 +1,198 @@
+{
+  "slug": "cartoon",
+  "order": 2,
+  "name": "卡通化 PPL",
+  "shortName": "卡通化",
+  "category": "image",
+  "categoryLabel": "图像",
+  "featured": false,
+  "runtimeBadge": "WASM 本地",
+  "runtimeTone": "emerald",
+  "runtimes": [
+    "wasm",
+    "backend"
+  ],
+  "defaultRuntime": "wasm",
+  "nodeCountLabel": "5 节点 · 分支 DAG",
+  "supportsMaskView": false,
+  "defaultSample": "cyberpunk",
+  "summary": "保边双边滤波与 Sobel 墨线并行分支合并，保留清晰线条的赛璐璐插画风格。",
+  "heroTitle": "双分支 DAG 赛璐璐卡通化",
+  "heroDesc": "上路保边平滑与色阶海报化，下路灰度 Sobel 墨线提取，末端由 LMFlow 双路汇合。",
+  "cliExample": "lmflow run pipelines/cartoon/graph.yaml -- input=photo.png levels=6 edge_threshold=28",
+  "defaults": {
+    "smooth_radius": 3,
+    "levels": 6,
+    "saturation": 1.25,
+    "edge_threshold": 28,
+    "ink_width": 1,
+    "ink_opacity": 0.88,
+    "ink_color": "#181822"
+  },
+  "controls": [
+    {
+      "key": "levels",
+      "type": "range",
+      "label": "赛璐璐色阶数",
+      "min": 3,
+      "max": 12,
+      "step": 1,
+      "unit": "级"
+    },
+    {
+      "key": "smooth_radius",
+      "type": "range",
+      "label": "保边平滑半径",
+      "min": 1,
+      "max": 6,
+      "step": 1,
+      "unit": "px"
+    },
+    {
+      "key": "saturation",
+      "type": "range",
+      "label": "色彩饱和度",
+      "min": 0.7,
+      "max": 1.8,
+      "step": 0.05,
+      "unit": "×"
+    },
+    {
+      "key": "edge_threshold",
+      "type": "range",
+      "label": "描边灵敏阈值",
+      "min": 10,
+      "max": 70,
+      "step": 2,
+      "unit": ""
+    },
+    {
+      "key": "ink_width",
+      "type": "range",
+      "label": "墨线粗细",
+      "min": 1,
+      "max": 3,
+      "step": 1,
+      "unit": "px"
+    },
+    {
+      "key": "ink_opacity",
+      "type": "range",
+      "label": "墨线浓度",
+      "min": 0.2,
+      "max": 1,
+      "step": 0.05,
+      "unit": ""
+    },
+    {
+      "key": "ink_color",
+      "type": "swatches",
+      "label": "墨线颜色",
+      "swatches": [
+        "#181822",
+        "#0f172a",
+        "#3b1d1a",
+        "#1e1b4b",
+        "#3f2e21"
+      ]
+    }
+  ],
+  "dag": {
+    "summary": "分叉合并 DAG · 色彩分支 // 墨线分支 → CartoonMerge",
+    "nodes": [
+      {
+        "id": "in",
+        "title": "输入图像",
+        "kernel": "rgba",
+        "kind": "io",
+        "x": 14,
+        "y": 50
+      },
+      {
+        "id": "smooth",
+        "title": "保边平滑",
+        "kernel": "StudioEdgeSmooth",
+        "kind": "lmflow",
+        "x": 162,
+        "y": 10
+      },
+      {
+        "id": "cel",
+        "title": "赛璐璐色阶",
+        "kernel": "StudioCelPosterize",
+        "kind": "lmflow",
+        "x": 344,
+        "y": 10
+      },
+      {
+        "id": "gray",
+        "title": "灰度提取",
+        "kernel": "StudioRgbaToGray",
+        "kind": "lmflow",
+        "x": 162,
+        "y": 90
+      },
+      {
+        "id": "ink",
+        "title": "Sobel 墨线",
+        "kernel": "StudioEdgeInk",
+        "kind": "lmflow",
+        "x": 344,
+        "y": 90
+      },
+      {
+        "id": "merge",
+        "title": "双路汇合",
+        "kernel": "StudioCartoonMerge",
+        "kind": "lmflow",
+        "x": 530,
+        "y": 50
+      },
+      {
+        "id": "out",
+        "title": "卡通输出",
+        "kernel": "out",
+        "kind": "io",
+        "x": 708,
+        "y": 50
+      }
+    ],
+    "edges": [
+      {
+        "from": "in",
+        "to": "smooth",
+        "port": "rgba"
+      },
+      {
+        "from": "smooth",
+        "to": "cel",
+        "port": "smoothed"
+      },
+      {
+        "from": "in",
+        "to": "gray",
+        "port": "rgba"
+      },
+      {
+        "from": "gray",
+        "to": "ink",
+        "port": "luma"
+      },
+      {
+        "from": "cel",
+        "to": "merge",
+        "port": "cel"
+      },
+      {
+        "from": "ink",
+        "to": "merge",
+        "port": "edges"
+      },
+      {
+        "from": "merge",
+        "to": "out",
+        "port": "out"
+      }
+    ]
+  }
+}

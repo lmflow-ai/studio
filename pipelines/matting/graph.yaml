@@ -1,0 +1,30 @@
+# LMFlow Studio — Preset PPL: AI Matting (/studio/matting)
+# Model: {{model}}
+executors:
+  - { name: web, type: DelegatingExecutor }
+input_ports: [rgba, matte]
+output_ports: [out]
+nodes:
+  - name: upsample
+    kernel: StudioMatteUpsample
+    executor: web
+    input_ports: [matte, rgba]
+    output_ports: [soft_alpha]
+  - name: refine
+    kernel: StudioGuidedRefine
+    executor: web
+    input_ports: [rgba, soft_alpha]
+    output_ports: [refined_alpha]
+    options:
+      radius: {{refine_radius}}
+      eps: 0.001
+      feather: {{feather}}
+  - name: compose
+    kernel: StudioMatteCompose
+    executor: web
+    input_ports: [rgba, refined_alpha]
+    output_ports: [out]
+    options:
+      bg_mode: "{{bg_mode}}"
+      bg_color: "{{bg_color}}"
+      blur_radius: {{blur_radius}}

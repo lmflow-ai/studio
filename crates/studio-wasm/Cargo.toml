@@ -1,0 +1,26 @@
+[package]
+name = "lmflow-studio-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Pure-Rust LMFlow kernels and dataflow graph runtime compiled to WebAssembly for LMFlow Studio"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# ── Engine dependency (Option 3A: local path during pre-release WASM development) ──
+# Once lmflow/core's wasm32 support (web-time) is merged & published upstream, swap
+# the line below to either a crates.io release or a pinned git tag:
+#
+#   lmflow = "0.5.2"
+#   # or:
+#   lmflow = { git = "https://github.com/lmflow-ai/lmflow.git", tag = "v0.5.2" }
+#
+lmflow = { path = "../../../lmflow/core" }
+
+wasm-bindgen = "=0.2.126"
+js-sys = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
