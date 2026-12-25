@@ -1,7 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#0f172a"/>
-  <rect x="6" y="9" width="6" height="14" rx="2" fill="#f59e0b"/>
-  <path d="M12 16h5.5m0 0L21 11.5M17.5 16L21 20.5" stroke="#2dd4bf" stroke-width="2.4" stroke-linecap="round" fill="none"/>
-  <circle cx="23.5" cy="10.5" r="2.8" fill="#2dd4bf"/>
-  <circle cx="23.5" cy="21.5" r="2.8" fill="#f59e0b"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#14b8a6"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <rect x="10" y="10" width="492" height="492" rx="98" fill="none" stroke="#334155" stroke-width="4" opacity="0.7"/>
+  <!-- Dataflow edges -->
+  <path d="M 192 256 L 266 256" stroke="url(#teal)" stroke-width="34" stroke-linecap="round" fill="none"/>
+  <path d="M 262 256 C 296 256, 304 176, 344 176" stroke="url(#teal)" stroke-width="30" stroke-linecap="round" fill="none"/>
+  <path d="M 262 256 C 296 256, 304 336, 344 336" stroke="#94a3b8" stroke-width="30" stroke-linecap="round" fill="none"/>
+  <!-- Source node (amber rounded bar) -->
+  <rect x="96" y="144" width="96" height="224" rx="32" fill="url(#amber)"/>
+  <!-- Branch hub highlight -->
+  <circle cx="262" cy="256" r="17" fill="#e2e8f0"/>
+  <!-- Output nodes -->
+  <circle cx="372" cy="176" r="48" fill="url(#teal)"/>
+  <circle cx="372" cy="336" r="48" fill="url(#amber)"/>
 </svg>
