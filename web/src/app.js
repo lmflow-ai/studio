@@ -58,6 +58,7 @@ const state = {
   running: false,
   runToken: 0,
   awaitingModelDownload: false,
+  lastRunError: null,
   // Local/remote lmflow studio video execution state
   videoFile: null,
   videoLocalUrl: null,
@@ -620,11 +621,65 @@ function renderGallery() {
 /* ==========================================================
    DIRECT PPL PAGE (/studio/<slug>)
    ========================================================== */
+function syncSidebarCtaUi() {
+  const genBtn = $("generateBtn");
+  const expBtn = $("exportBtn");
+  const ppl = state.ppl;
+  if (!genBtn || !expBtn || !ppl) return;
+
+  if (ppl.category === "video") {
+    const connected = getRemoteEngineState().status === "connected";
+    genBtn.dataset.ctaAction = "video-run";
+    if (state.videoJobRunning) {
+      genBtn.textContent = "正在运行视频管线…";
+      genBtn.disabled = true;
+    } else if (connected) {
+      genBtn.textContent = state.videoFile ? "运行视频管线" : "选择视频并运行";
+      genBtn.disabled = false;
+    } else {
+      genBtn.textContent = "连接本机引擎运行";
+      genBtn.disabled = false;
+    }
+    expBtn.textContent = "下载成品视频";
+    expBtn.classList.toggle("hidden", !state.videoResultDownloadUrl);
+    return;
+  }
+
+  // Image PPL: controls auto-apply on change, so the primary CTA is "导出 PNG"
+  // except when awaiting first AI model download, running, or retrying after an error.
+  if (state.running) {
+    genBtn.dataset.ctaAction = "noop";
+    genBtn.textContent = "正在处理…";
+    genBtn.disabled = true;
+    expBtn.classList.add("hidden");
+  } else if (state.awaitingModelDownload) {
+    const modelId = state.params.model || ppl.defaults?.model || "modnet_q8";
+    const spec = AI_MODELS[modelId] || AI_MODELS.modnet_q8;
+    genBtn.dataset.ctaAction = "image-run";
+    genBtn.textContent = `下载 ${spec.label} 并生成`;
+    genBtn.disabled = false;
+    expBtn.classList.add("hidden");
+  } else if (state.lastRunError) {
+    genBtn.dataset.ctaAction = "image-run";
+    genBtn.textContent = "重试生成";
+    genBtn.disabled = false;
+    expBtn.textContent = "导出 PNG";
+    expBtn.classList.toggle("hidden", !state.resultCanvas);
+  } else {
+    genBtn.dataset.ctaAction = "image-export";
+    genBtn.textContent =
+      state.viewMode === "alpha" && state.maskCanvas ? "导出透明蒙版 PNG" : "导出 PNG";
+    genBtn.disabled = !state.resultCanvas;
+    expBtn.classList.add("hidden");
+  }
+}
+
 function updateModelPromptOverlay() {
   const overlay = $("modelPromptOverlay");
   if (!state.ppl || !isAiMattingPpl(state.ppl) || state.resultCanvas || state.running) {
     overlay.classList.add("hidden");
     state.awaitingModelDownload = false;
+    syncSidebarCtaUi();
     return;
   }
   const modelId = state.params.model || state.ppl.defaults?.model || "modnet_q8";
@@ -632,12 +687,14 @@ function updateModelPromptOverlay() {
   if (isModelCached(modelId)) {
     overlay.classList.add("hidden");
     state.awaitingModelDownload = false;
+    syncSidebarCtaUi();
     return;
   }
   state.awaitingModelDownload = true;
   $("modelPromptText").textContent = `首次使用需按需下载 ${spec.label} (${spec.size}) 至本地缓存，完成后可离线复用，或直接拖入你的图片开始生成。`;
   $("modelPromptRunBtn").textContent = `下载 ${spec.label} (${spec.size}) 并生成`;
   overlay.classList.remove("hidden");
+  syncSidebarCtaUi();
 }
 
 function openPipeline(ppl, searchStr) {
@@ -645,6 +702,7 @@ function openPipeline(ppl, searchStr) {
   state.params = parseParamsFromSearch(ppl, searchStr);
   state.timings = {};
   state.lastRunMeta = null;
+  state.lastRunError = null;
   state.resultCanvas = null;
   state.maskCanvas = null;
   state.doneNodeIds = new Set();
@@ -665,10 +723,7 @@ function openPipeline(ppl, searchStr) {
   if (isVideo) {
     syncVideoStageUi();
   } else {
-    $("exportBtn").classList.remove("hidden");
-    $("exportBtn").textContent = "导出 PNG";
-    $("generateBtn").disabled = false;
-    $("generateBtn").textContent = `生成${ppl.shortName || "效果"}`;
+    syncSidebarCtaUi();
   }
 
   if (!isVideo) {
@@ -808,6 +863,7 @@ function syncViewTabs() {
   document.querySelectorAll("#viewSegmented .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === state.viewMode);
   });
+  syncSidebarCtaUi();
 }
 
 /* ==========================================================
@@ -942,9 +998,11 @@ async function runCurrentImagePipeline() {
   const token = ++state.runToken;
   state.running = true;
   state.awaitingModelDownload = false;
+  state.lastRunError = null;
   state.timings = {};
   state.doneNodeIds = new Set(["in"]);
   state.activeNodeId = null;
+  syncSidebarCtaUi();
 
   $("modelPromptOverlay").classList.add("hidden");
   const banner = $("progressBanner");
@@ -1000,13 +1058,18 @@ async function runCurrentImagePipeline() {
     refreshInspector();
   } catch (err) {
     console.error(err);
+    if (token === state.runToken) {
+      state.running = false;
+      state.lastRunError = err?.message || String(err);
+      updateModelPromptOverlay();
+    }
     showToast("管线执行出错：" + (err?.message || err));
-    updateModelPromptOverlay();
   } finally {
     if (token === state.runToken) {
       state.running = false;
       banner.classList.add("hidden");
       barTrack.classList.add("hidden");
+      syncSidebarCtaUi();
     }
   }
 }
@@ -1042,20 +1105,7 @@ function syncVideoStageUi() {
   }
 
   if (state.ppl?.category === "video") {
-    const genBtn = $("generateBtn");
-    const expBtn = $("exportBtn");
-    if (state.videoJobRunning) {
-      genBtn.textContent = "正在运行视频管线…";
-      genBtn.disabled = true;
-    } else if (connected) {
-      genBtn.textContent = state.videoFile ? "运行视频管线" : "选择视频并运行";
-      genBtn.disabled = false;
-    } else {
-      genBtn.textContent = "连接本机引擎运行";
-      genBtn.disabled = false;
-    }
-    expBtn.textContent = "下载成品视频";
-    expBtn.classList.toggle("hidden", !state.videoResultDownloadUrl);
+    syncSidebarCtaUi();
   }
 }
 
@@ -1465,13 +1515,35 @@ function wireEvents() {
     runCurrentImagePipeline();
   });
 
+  const exportCurrentImagePng = () => {
+    const target = state.viewMode === "alpha" && state.maskCanvas ? state.maskCanvas : state.resultCanvas;
+    if (!target || !state.ppl) {
+      showToast("结果尚未生成，请稍候或先加载模型");
+      return;
+    }
+    const isMask = state.viewMode === "alpha" && state.maskCanvas;
+    const filename = isMask ? `lmflow-${state.ppl.slug}-alpha.png` : `lmflow-${state.ppl.slug}.png`;
+    const a = document.createElement("a");
+    a.href = target.toDataURL("image/png");
+    a.download = filename;
+    a.click();
+    showToast(`已导出 ${filename}`);
+  };
+
   $("generateBtn").addEventListener("click", () => {
     if (!state.ppl) return;
-    if (state.ppl.category === "video") {
+    const action = $("generateBtn").dataset.ctaAction;
+    if (state.ppl.category === "video" || action === "video-run") {
       runCurrentVideoPipeline();
       return;
     }
-    runCurrentImagePipeline();
+    if (action === "image-export") {
+      exportCurrentImagePng();
+      return;
+    }
+    if (action === "image-run") {
+      runCurrentImagePipeline();
+    }
   });
 
   $("exportBtn").addEventListener("click", () => {
@@ -1487,16 +1559,7 @@ function wireEvents() {
       showToast("开始下载成品视频");
       return;
     }
-    const target = state.viewMode === "alpha" && state.maskCanvas ? state.maskCanvas : state.resultCanvas;
-    if (!target || !state.ppl) {
-      showToast("请先点击生成结果后再导出 PNG");
-      return;
-    }
-    const a = document.createElement("a");
-    a.href = target.toDataURL("image/png");
-    a.download = `lmflow-${state.ppl.slug}.png`;
-    a.click();
-    showToast(`已导出 lmflow-${state.ppl.slug}.png`);
+    exportCurrentImagePng();
   });
 
   // Video local preview, remote job control & CLI copy

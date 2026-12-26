@@ -1246,6 +1246,11 @@ pre {
 .btn-primary-cta:hover {
   filter: brightness(1.08);
 }
+.btn-primary-cta:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+  filter: none;
+}
 .btn-primary-sm {
   height: 34px;
   padding: 0 16px;
