@@ -5,7 +5,7 @@
   "shortName": "发丝级 AI 剪影",
   "category": "image",
   "categoryLabel": "图像 · 推荐",
-  "featured": true,
+  "featured": false,
   "runtimeBadge": "AI 推荐",
   "runtimeTone": "cyan",
   "runtimes": [

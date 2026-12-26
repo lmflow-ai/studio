@@ -17,6 +17,19 @@ import {
   clearStudioModelCache,
   runStudioPipeline,
 } from "./studio-engine.js";
+import {
+  DEFAULT_REMOTE_ENDPOINT,
+  getRemoteEngineState,
+  subscribeRemoteEngine,
+  connectRemoteEngine,
+  disconnectRemoteEngine,
+  bootstrapRemoteEngineFromHash,
+  uploadFileToRemoteEngine,
+  submitRemoteJob,
+  cancelRemoteJob,
+  watchRemoteJob,
+  buildRemoteOutputUrl,
+} from "./remote-engine.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -45,6 +58,16 @@ const state = {
   running: false,
   runToken: 0,
   awaitingModelDownload: false,
+  // Local/remote lmflow studio video execution state
+  videoFile: null,
+  videoLocalUrl: null,
+  videoResultUrl: null,
+  videoResultDownloadUrl: null,
+  videoViewMode: "source", // source | result
+  videoJobId: null,
+  videoJobRunning: false,
+  videoJobWatcher: null,
+  videoJobLogs: [],
 };
 
 let toastTimer = null;
@@ -85,9 +108,17 @@ function isModelCached(modelId) {
    ========================================================== */
 function updateRuntimeBadgeUi() {
   const info = getStudioRuntimeInfo();
+  const remote = getRemoteEngineState();
+  const remoteConnected = remote.status === "connected";
   let label = "正在准备引擎…";
   let shortLabel = "准备中…";
-  if (info.ready) {
+  if (remoteConnected && state.ppl?.category === "video") {
+    label = `LMFlow-AI · 本机引擎 v${remote.capabilities?.version || ""}`.trim();
+    shortLabel = "已连引擎";
+  } else if (remoteConnected) {
+    label = "LMFlow-AI · 已连本机引擎";
+    shortLabel = "已连引擎";
+  } else if (info.ready) {
     if (state.lastRunMeta?.engineLabel && state.activeSlug) {
       label = state.lastRunMeta.engineLabel;
       shortLabel = state.lastRunMeta.ep === "硬件加速" ? "硬件加速" : "已就绪";
@@ -105,13 +136,88 @@ function updateRuntimeBadgeUi() {
   ]) {
     const btn = $(btnId);
     if (!btn) continue;
+    btn.classList.toggle("remote-connected", remoteConnected);
     const lEl = lblId ? $(lblId) : btn.querySelector(".runtime-label");
     if (lEl) lEl.textContent = label;
     const sEl = btn.querySelector(".runtime-label-short");
     if (sEl) sEl.textContent = shortLabel;
   }
   if ($("statKernels") && info.kernels?.length) {
-    $("statKernels").textContent = String(info.kernels.length);
+    const total = info.kernels.length + (remoteConnected ? remote.kernels.length : 0);
+    $("statKernels").textContent = String(total);
+  }
+  syncVideoStageUi();
+}
+
+function renderRemoteEngineSection() {
+  const remote = getRemoteEngineState();
+  const pill = $("rtRemoteStatusPill");
+  const epInput = $("remoteEndpointInput");
+  const tokInput = $("remoteTokenInput");
+  const connectBtn = $("connectRemoteBtn");
+  const disconnectBtn = $("disconnectRemoteBtn");
+  const feedback = $("rtRemoteFeedback");
+  const infoBox = $("rtRemoteInfoBox");
+  if (!pill) return;
+
+  if (document.activeElement !== epInput) {
+    epInput.value = remote.endpoint || DEFAULT_REMOTE_ENDPOINT;
+  }
+  if (document.activeElement !== tokInput) {
+    tokInput.value = remote.token || "";
+  }
+
+  if (remote.status === "connected") {
+    pill.textContent = "已连接";
+    pill.className = "cache-pill cached";
+    connectBtn.textContent = "重新检测";
+    connectBtn.disabled = false;
+    disconnectBtn.classList.remove("hidden");
+    feedback.textContent = `已连接到 ${remote.endpoint}`;
+    feedback.className = "remote-feedback ok";
+    infoBox.classList.remove("hidden");
+
+    const caps = remote.capabilities || {};
+    const metaRow = $("rtRemoteMetaRow");
+    metaRow.innerHTML = "";
+    const metas = [
+      `lmflow v${caps.version || "?"}`,
+      `${caps.os || ""}/${caps.arch || ""}`,
+      `原生算子 ${remote.kernels.length} 个`,
+      caps.tools?.ffmpeg ? "FFmpeg 可用" : "未检测到 FFmpeg",
+    ];
+    for (const m of metas) {
+      const span = document.createElement("span");
+      span.className = "remote-meta-pill";
+      span.textContent = m;
+      metaRow.appendChild(span);
+    }
+    const kWrap = $("rtRemoteKernelChips");
+    kWrap.innerHTML = "";
+    for (const k of remote.kernels) {
+      const span = document.createElement("span");
+      span.className = "kernel-chip";
+      span.textContent = typeof k === "string" ? k : `${k.name} (${k.language})`;
+      kWrap.appendChild(span);
+    }
+  } else if (remote.status === "connecting") {
+    pill.textContent = "连接中…";
+    pill.className = "cache-pill remote";
+    connectBtn.textContent = "连接中…";
+    connectBtn.disabled = true;
+    disconnectBtn.classList.add("hidden");
+    feedback.textContent = "正在握手检测引擎能力…";
+    feedback.className = "remote-feedback";
+    infoBox.classList.add("hidden");
+  } else {
+    pill.textContent = remote.status === "error" ? "连接失败" : "未连接";
+    pill.className = "cache-pill remote";
+    connectBtn.textContent = "测试并连接";
+    connectBtn.disabled = false;
+    disconnectBtn.classList.add("hidden");
+    feedback.textContent = remote.error || "支持本机 127.0.0.1 或远程 GPU 服务器";
+    feedback.className = "remote-feedback" + (remote.error ? " err" : "");
+    infoBox.classList.add("hidden");
   }
 }
 
@@ -123,6 +229,8 @@ function renderRuntimeModal() {
   $("rtOrtBackend").textContent = info.webgpuAvailable
     ? "硬件加速可用"
     : "本地高速模式";
+
+  renderRemoteEngineSection();
 
   const kernels = info.kernels || [];
   $("rtKernelCount").textContent = `${kernels.length} 个`;
@@ -492,10 +600,14 @@ function openPipeline(ppl, searchStr) {
   const isVideo = ppl.category === "video";
   $("imageStage").classList.toggle("hidden", isVideo);
   $("videoStage").classList.toggle("hidden", !isVideo);
-  $("exportBtn").classList.toggle("hidden", isVideo);
-  $("generateBtn").textContent = isVideo
-    ? "复制原生 lmflow CLI 命令"
-    : `生成${ppl.shortName || "效果"}`;
+  if (isVideo) {
+    syncVideoStageUi();
+  } else {
+    $("exportBtn").classList.remove("hidden");
+    $("exportBtn").textContent = "导出 PNG";
+    $("generateBtn").disabled = false;
+    $("generateBtn").textContent = `生成${ppl.shortName || "效果"}`;
+  }
 
   if (!isVideo) {
     $("alphaViewBtn").classList.toggle("hidden", !ppl.supportsMaskView);
@@ -838,6 +950,255 @@ async function runCurrentImagePipeline() {
 }
 
 /* ==========================================================
+   LOCAL / REMOTE LMFLOW ENGINE VIDEO EXECUTION
+   ========================================================== */
+function syncVideoStageUi() {
+  const remote = getRemoteEngineState();
+  const connected = remote.status === "connected";
+  const banner = $("videoEngineBanner");
+  if (banner) {
+    banner.classList.toggle("connected", connected);
+    if (connected) {
+      const caps = remote.capabilities || {};
+      const ffTag = caps.tools?.ffmpeg ? "FFmpeg 可用" : "未检测到 FFmpeg";
+      $("videoEngineTitle").textContent = `已连接 LMFlow 引擎 v${caps.version || ""}（${remote.kernels.length} 个原生算子 · ${ffTag}）`;
+      $("videoEngineSub").textContent = `引擎地址：${remote.endpoint} · 选择本地视频后点击右侧“运行视频管线”即可直接处理。`;
+      $("openVideoEngineModalBtn").textContent = "管理连接";
+    } else {
+      $("videoEngineTitle").textContent = "未连接本机 / 远程 LMFlow 引擎";
+      $("videoEngineSub").innerHTML = "在终端运行 <code>lmflow studio --open</code> 即可自动配对，直接上传视频并实时查看进度与成品。";
+      $("openVideoEngineModalBtn").textContent = "连接引擎";
+    }
+  }
+
+  const toggle = $("videoViewToggle");
+  if (toggle) {
+    toggle.classList.toggle("hidden", !state.videoResultUrl);
+    toggle.querySelectorAll(".seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.videoView === state.videoViewMode);
+    });
+  }
+
+  if (state.ppl?.category === "video") {
+    const genBtn = $("generateBtn");
+    const expBtn = $("exportBtn");
+    if (state.videoJobRunning) {
+      genBtn.textContent = "正在运行视频管线…";
+      genBtn.disabled = true;
+    } else if (connected) {
+      genBtn.textContent = state.videoFile ? "运行视频管线" : "选择视频并运行";
+      genBtn.disabled = false;
+    } else {
+      genBtn.textContent = "连接本机引擎运行";
+      genBtn.disabled = false;
+    }
+    expBtn.textContent = "下载成品视频";
+    expBtn.classList.toggle("hidden", !state.videoResultDownloadUrl);
+  }
+}
+
+function setVideoPlayerMode(mode) {
+  state.videoViewMode = mode;
+  const player = $("videoPlayer");
+  if (mode === "result" && state.videoResultUrl) {
+    player.src = state.videoResultUrl;
+    player.load();
+  } else if (state.videoLocalUrl) {
+    player.src = state.videoLocalUrl;
+    player.load();
+  }
+  syncVideoStageUi();
+}
+
+function updateVideoJobPanel({ statusText, meta = "", percent = null, stateClass = "", running = false, logLine = null }) {
+  const panel = $("videoJobPanel");
+  panel.classList.remove("hidden", "error", "done");
+  if (stateClass) panel.classList.add(stateClass);
+  $("videoJobSpinner").classList.toggle("hidden", !running);
+  $("cancelVideoJobBtn").classList.toggle("hidden", !running || !state.videoJobId);
+  if (statusText !== undefined) $("videoJobStatusText").textContent = statusText;
+  if (meta !== undefined) $("videoJobMeta").textContent = meta;
+  if (typeof percent === "number") {
+    $("videoJobBarFill").style.width = `${Math.min(100, Math.max(2, percent))}%`;
+  }
+  if (logLine) {
+    state.videoJobLogs.push(logLine);
+    if (state.videoJobLogs.length > 200) state.videoJobLogs.shift();
+    const logsEl = $("videoJobLogs");
+    logsEl.classList.remove("hidden");
+    logsEl.textContent = state.videoJobLogs.join("\n");
+    logsEl.scrollTop = logsEl.scrollHeight;
+  }
+}
+
+async function runCurrentVideoPipeline() {
+  if (!state.ppl || state.ppl.category !== "video") return;
+  const remote = getRemoteEngineState();
+  if (remote.status !== "connected") {
+    openRuntimeModal();
+    showToast("请先连接本机或远程 lmflow studio 引擎");
+    return;
+  }
+  if (!state.videoFile) {
+    $("videoFileInput").click();
+    showToast("请先选择要处理的本地视频");
+    return;
+  }
+  if (state.videoJobRunning) return;
+
+  if (state.videoJobWatcher) {
+    state.videoJobWatcher.close();
+    state.videoJobWatcher = null;
+  }
+  state.videoJobRunning = true;
+  state.videoJobId = null;
+  state.videoJobLogs = [];
+  state.videoResultUrl = null;
+  state.videoResultDownloadUrl = null;
+  $("videoJobLogs").classList.add("hidden");
+  $("videoJobLogs").textContent = "";
+  state.doneNodeIds = new Set();
+  state.activeNodeId = "decode";
+  renderDagInspector();
+  syncVideoStageUi();
+
+  try {
+    updateVideoJobPanel({
+      statusText: `正在上传视频：${state.videoFile.name}…`,
+      meta: "0%",
+      percent: 4,
+      running: true,
+    });
+    const uploaded = await uploadFileToRemoteEngine(state.videoFile, (p) => {
+      updateVideoJobPanel({
+        statusText: `正在上传视频至引擎：${p.percent}%`,
+        meta: `${(p.loaded / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(1)} MB`,
+        percent: Math.round(p.percent * 0.3),
+        running: true,
+      });
+    });
+
+    const yaml = hydrateYaml(state.ppl, state.params, { width: 1280, height: 720 });
+    updateVideoJobPanel({
+      statusText: "已上传完成，正在提交 LMFlow 管线任务…",
+      meta: uploaded.upload_id,
+      percent: 34,
+      running: true,
+    });
+
+    const created = await submitRemoteJob({
+      pipeline: state.ppl.slug,
+      yaml,
+      params: {},
+      uploadId: uploaded.upload_id,
+      outputName: `lmflow-${state.ppl.slug}.mp4`,
+    });
+    state.videoJobId = created.job_id;
+    updateVideoJobPanel({
+      statusText: "LMFlow 引擎正在执行管线…",
+      meta: created.job_id,
+      percent: 40,
+      running: true,
+    });
+
+    state.videoJobWatcher = watchRemoteJob(created.job_id, {
+      onStatus: (ev) => {
+        updateVideoJobPanel({
+          statusText: ev.message || "正在执行…",
+          meta: created.job_id,
+          percent: typeof ev.progress === "number" ? 35 + ev.progress * 0.65 : undefined,
+          running: true,
+        });
+      },
+      onProgress: (ev) => {
+        const pct = typeof ev.progress === "number" ? 35 + ev.progress * 0.65 : 55;
+        updateVideoJobPanel({
+          statusText: ev.message || `处理进度 ${Math.round(ev.progress || 0)}%`,
+          meta: `${Math.round(ev.progress || 0)}%`,
+          percent: pct,
+          running: true,
+        });
+      },
+      onLog: (ev) => {
+        if (ev.line) updateVideoJobPanel({ running: true, logLine: ev.line });
+      },
+      onDone: (snap) => {
+        state.videoJobRunning = false;
+        state.videoJobWatcher = null;
+        state.activeNodeId = null;
+        for (const n of state.ppl?.dag?.nodes || []) state.doneNodeIds.add(n.id);
+        const elapsed = snap.elapsed_ms ? `${snap.elapsed_ms} ms` : "";
+        if (snap.output?.available) {
+          state.videoResultUrl = buildRemoteOutputUrl(snap.job_id);
+          state.videoResultDownloadUrl = buildRemoteOutputUrl(snap.job_id, { download: true });
+          setVideoPlayerMode("result");
+          updateVideoJobPanel({
+            statusText: "视频管线执行完成，已切换为成品流式回放",
+            meta: elapsed,
+            percent: 100,
+            stateClass: "done",
+            running: false,
+          });
+          showToast("视频处理完成，可直接播放或下载成品");
+        } else {
+          updateVideoJobPanel({
+            statusText: "管线执行完成（未检测到视频输出文件）",
+            meta: elapsed,
+            percent: 100,
+            stateClass: "done",
+            running: false,
+          });
+        }
+        renderDagInspector();
+        syncVideoStageUi();
+      },
+      onCancelled: (snap) => {
+        state.videoJobRunning = false;
+        state.videoJobWatcher = null;
+        state.activeNodeId = null;
+        updateVideoJobPanel({
+          statusText: snap?.message || "任务已取消",
+          meta: created.job_id,
+          stateClass: "error",
+          running: false,
+        });
+        renderDagInspector();
+        syncVideoStageUi();
+      },
+      onError: (snap) => {
+        state.videoJobRunning = false;
+        state.videoJobWatcher = null;
+        state.activeNodeId = null;
+        const errMsg = snap?.message || snap?.diagnostics?.[0]?.message || "视频管线执行失败";
+        updateVideoJobPanel({
+          statusText: "执行失败：" + errMsg,
+          meta: snap?.elapsed_ms ? `${snap.elapsed_ms} ms` : "",
+          stateClass: "error",
+          running: false,
+          logLine: errMsg,
+        });
+        showToast("视频任务失败：" + errMsg);
+        renderDagInspector();
+        syncVideoStageUi();
+      },
+    });
+  } catch (err) {
+    state.videoJobRunning = false;
+    state.activeNodeId = null;
+    const msg = err?.message || String(err);
+    updateVideoJobPanel({
+      statusText: "提交失败：" + msg,
+      stateClass: "error",
+      running: false,
+      logLine: msg,
+    });
+    showToast(msg);
+    renderDagInspector();
+    syncVideoStageUi();
+  }
+}
+
+/* ==========================================================
    READ-ONLY PIPELINE INSPECTOR (DAG / YAML / TIMING)
    ========================================================== */
 function renderDagInspector() {
@@ -1045,13 +1406,25 @@ function wireEvents() {
   $("generateBtn").addEventListener("click", () => {
     if (!state.ppl) return;
     if (state.ppl.category === "video") {
-      copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), "已复制原生 lmflow CLI 命令");
+      runCurrentVideoPipeline();
       return;
     }
     runCurrentImagePipeline();
   });
 
   $("exportBtn").addEventListener("click", () => {
+    if (state.ppl?.category === "video") {
+      if (!state.videoResultDownloadUrl) {
+        showToast("请先运行视频管线后再下载成品");
+        return;
+      }
+      const a = document.createElement("a");
+      a.href = state.videoResultDownloadUrl;
+      a.download = `lmflow-${state.ppl.slug}.mp4`;
+      a.click();
+      showToast("开始下载成品视频");
+      return;
+    }
     const target = state.viewMode === "alpha" && state.maskCanvas ? state.maskCanvas : state.resultCanvas;
     if (!target || !state.ppl) {
       showToast("请先点击生成结果后再导出 PNG");
@@ -1064,15 +1437,45 @@ function wireEvents() {
     showToast(`已导出 lmflow-${state.ppl.slug}.png`);
   });
 
-  // Video local preview & CLI copy
+  // Video local preview, remote job control & CLI copy
   const openVideoFile = (file) => {
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    $("videoPlayer").src = url;
+    if (state.videoLocalUrl) URL.revokeObjectURL(state.videoLocalUrl);
+    state.videoFile = file;
+    state.videoLocalUrl = URL.createObjectURL(file);
+    state.videoResultUrl = null;
+    state.videoResultDownloadUrl = null;
+    state.videoViewMode = "source";
+    $("videoPlayer").src = state.videoLocalUrl;
     $("videoFileName").textContent = `${file.name} (${(file.size / 1048576).toFixed(1)} MB)`;
     $("videoPlaceholder").classList.add("hidden");
     $("videoPreviewWrap").classList.remove("hidden");
+    syncVideoStageUi();
   };
+  $("openVideoEngineModalBtn").addEventListener("click", () => {
+    openRuntimeModal();
+    setTimeout(() => $("remoteEndpointInput")?.focus(), 50);
+  });
+  $("copyStudioStartBtn").addEventListener("click", () => {
+    copyText("lmflow studio --open", "已复制启动命令：lmflow studio --open");
+  });
+  $("videoViewToggle").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-video-view]");
+    if (!btn) return;
+    setVideoPlayerMode(btn.dataset.videoView);
+  });
+  $("cancelVideoJobBtn").addEventListener("click", async () => {
+    if (!state.videoJobId) return;
+    try {
+      await cancelRemoteJob(state.videoJobId);
+      showToast("已请求取消视频任务");
+    } catch (err) {
+      showToast("取消失败：" + (err?.message || err));
+    }
+  });
+  $("clearVideoJobBtn").addEventListener("click", () => {
+    if (!state.videoJobRunning) $("videoJobPanel").classList.add("hidden");
+  });
   $("chooseVideoBtn").addEventListener("click", () => $("videoFileInput").click());
   $("changeVideoBtn").addEventListener("click", () => $("videoFileInput").click());
   $("videoFileInput").addEventListener("change", (e) => {
@@ -1139,6 +1542,44 @@ function wireEvents() {
       showToast("清空缓存失败：" + (err?.message || err));
     }
   });
+  $("copyStudioCmdBtn").addEventListener("click", () => {
+    copyText($("rtStudioCmdText").textContent, "已复制启动命令：lmflow studio --open");
+  });
+  const submitRemoteConnect = async () => {
+    try {
+      const caps = await connectRemoteEngine(
+        $("remoteEndpointInput").value,
+        $("remoteTokenInput").value
+      );
+      showToast(`已连接 LMFlow 引擎 v${caps.version}（${(caps.kernels || []).length} 个算子）`);
+    } catch (err) {
+      showToast(err?.message || "连接引擎失败");
+    }
+  };
+  $("connectRemoteBtn").addEventListener("click", submitRemoteConnect);
+  $("remoteTokenInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") submitRemoteConnect();
+  });
+  $("disconnectRemoteBtn").addEventListener("click", () => {
+    disconnectRemoteEngine();
+    showToast("已断开本机/远程引擎连接");
+  });
+
+  subscribeRemoteEngine(() => {
+    updateRuntimeBadgeUi();
+    if (!$("runtimeModal").classList.contains("hidden")) {
+      renderRemoteEngineSection();
+    }
+  });
+
+  window.addEventListener("hashchange", async () => {
+    const res = await bootstrapRemoteEngineFromHash();
+    if (res.paired && res.connected) {
+      showToast("已通过配对链接自动连接本机 LMFlow 引擎");
+    } else if (res.paired && res.error) {
+      showToast("自动连接失败：" + res.error);
+    }
+  });
 
   window.addEventListener("popstate", () => {
     syncRouteView(detectRouteSlug());
@@ -1150,6 +1591,15 @@ $("galleryBrandLink").href = getBasePath();
 $("backToGalleryBtn").href = getBasePath();
 wireEvents();
 syncRouteView(detectRouteSlug());
+
+// Auto-pair if opened via `lmflow studio --open` (#engine=...&token=...) or restore session
+bootstrapRemoteEngineFromHash().then((res) => {
+  if (res.paired && res.connected) {
+    showToast("已自动连接本机 LMFlow 引擎");
+  } else if (res.paired && res.error) {
+    showToast("自动连接失败：" + res.error);
+  }
+});
 
 // Initialize Rust LMFlow WASM engine in background worker immediately
 initStudioEngine()

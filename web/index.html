@@ -187,29 +187,67 @@
           <!-- VIDEO / CLI STAGE -->
           <div id="videoStage" class="stage-inner hidden">
             <div class="video-stage-card">
+              <div class="video-engine-banner" id="videoEngineBanner">
+                <div class="video-engine-info">
+                  <span class="engine-status-dot" id="videoEngineDot"></span>
+                  <div>
+                    <strong id="videoEngineTitle">未连接本机 / 远程 LMFlow 引擎</strong>
+                    <p id="videoEngineSub">在终端运行 <code>lmflow studio --open</code> 即可自动配对，直接上传视频并实时查看进度与成品。</p>
+                  </div>
+                </div>
+                <div class="video-engine-actions">
+                  <button class="btn-primary-sm" id="openVideoEngineModalBtn" type="button">连接引擎</button>
+                  <button class="btn-outline-sm" id="copyStudioStartBtn" type="button">复制启动命令</button>
+                </div>
+              </div>
+
               <div class="video-dropzone" id="videoDropzone">
                 <input id="videoFileInput" type="file" accept="video/mp4,video/webm,video/quicktime" hidden />
                 <div id="videoPlaceholder" class="video-placeholder">
                   <div class="video-icon-badge">▶</div>
                   <h3>拖入或选择本地视频文件（MP4 / WebM / MOV）</h3>
-                  <p>视频长流管线适合使用本机原生 <code>lmflow</code> CLI 配合 FFmpeg / GPU 插件执行；这里可预览素材并一键复制对应的 YAML 运行命令。</p>
+                  <p>连接本机或远程 GPU 服务器上的 <code>lmflow studio</code> 引擎后，可直接提交视频任务并流式回放成品；也可复制命令行离线执行。</p>
                   <div class="video-drop-actions">
-                    <button class="btn-primary-sm" id="chooseVideoBtn" type="button">预览本地视频</button>
-                    <button class="btn-outline-sm" id="copyVideoCliTopBtn" type="button">复制 lmflow CLI 命令</button>
+                    <button class="btn-primary-sm" id="chooseVideoBtn" type="button">选择本地视频</button>
+                    <button class="btn-outline-sm" id="copyVideoCliTopBtn" type="button">复制 CLI 命令</button>
                   </div>
                 </div>
                 <div id="videoPreviewWrap" class="video-preview-wrap hidden">
                   <video id="videoPlayer" controls playsinline></video>
                   <div class="video-file-bar">
                     <span id="videoFileName" class="mono-dim"></span>
-                    <button class="btn-ghost" id="changeVideoBtn" type="button">更换视频</button>
+                    <div class="video-file-actions">
+                      <div class="segmented video-view-switch hidden" id="videoViewToggle">
+                        <button class="seg-btn active" data-video-view="source" type="button">原视频</button>
+                        <button class="seg-btn" data-video-view="result" type="button">成品视频</button>
+                      </div>
+                      <button class="btn-ghost" id="changeVideoBtn" type="button">更换视频</button>
+                    </div>
                   </div>
                 </div>
               </div>
 
+              <div class="video-job-panel hidden" id="videoJobPanel">
+                <div class="video-job-head">
+                  <div class="video-job-status-wrap">
+                    <span class="spinner hidden" id="videoJobSpinner"></span>
+                    <strong id="videoJobStatusText">准备提交任务…</strong>
+                    <span id="videoJobMeta" class="mono-dim"></span>
+                  </div>
+                  <div class="video-job-actions">
+                    <button class="btn-ghost btn-xs hidden" id="cancelVideoJobBtn" type="button">取消任务</button>
+                    <button class="btn-ghost btn-xs" id="clearVideoJobBtn" type="button">收起</button>
+                  </div>
+                </div>
+                <div class="progress-bar-track" id="videoJobBarTrack">
+                  <div class="progress-bar-fill" id="videoJobBarFill"></div>
+                </div>
+                <pre class="video-job-logs hidden" id="videoJobLogs"></pre>
+              </div>
+
               <div class="backend-cli-card">
                 <div class="backend-cli-head">
-                  <strong>使用原生 lmflow CLI 本地直接运行同一份管线：</strong>
+                  <strong>同一份管线也支持终端直接运行：</strong>
                   <button class="btn-ghost btn-xs" id="copyVideoCliBtn" type="button">复制命令</button>
                 </div>
                 <pre id="videoCliCode" class="cli-code"></pre>
@@ -312,9 +350,39 @@
             </div>
           </div>
 
+          <div class="runtime-section remote-engine-card">
+            <div class="runtime-section-head">
+              <strong>连接本机 / 远程 LMFlow 引擎（视频 & 原生算子）</strong>
+              <span id="rtRemoteStatusPill" class="cache-pill remote">未连接</span>
+            </div>
+            <div class="remote-cmd-bar">
+              <code id="rtStudioCmdText">lmflow studio --open</code>
+              <button class="btn-ghost btn-xs" id="copyStudioCmdBtn" type="button">复制启动命令</button>
+            </div>
+            <div class="remote-form-grid">
+              <div class="backend-endpoint-box">
+                <label for="remoteEndpointInput">引擎地址（本机或远程 GPU 服务）</label>
+                <input id="remoteEndpointInput" type="url" placeholder="http://127.0.0.1:8787" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="backend-endpoint-box">
+                <label for="remoteTokenInput">访问令牌（Token）</label>
+                <input id="remoteTokenInput" type="password" placeholder="粘贴终端打印的 Token" autocomplete="off" spellcheck="false" />
+              </div>
+            </div>
+            <div class="remote-btn-row">
+              <button class="btn-primary-sm" id="connectRemoteBtn" type="button">测试并连接</button>
+              <button class="btn-outline-sm hidden" id="disconnectRemoteBtn" type="button">断开连接</button>
+              <span id="rtRemoteFeedback" class="remote-feedback"></span>
+            </div>
+            <div id="rtRemoteInfoBox" class="remote-info-box hidden">
+              <div class="remote-meta-row" id="rtRemoteMetaRow"></div>
+              <div id="rtRemoteKernelChips" class="kernel-chip-list"></div>
+            </div>
+          </div>
+
           <div class="runtime-section">
             <div class="runtime-section-head">
-              <strong>已加载的 LMFlow 算子</strong>
+              <strong>浏览器内置 LMFlow 算子</strong>
               <span id="rtKernelCount" class="mono-dim">0 个</span>
             </div>
             <div id="rtKernelChips" class="kernel-chip-list"></div>
