@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #07090e;
   --surface: #0f131c;
   --surface-2: #151b28;
@@ -42,6 +43,43 @@ body {
 code,
 pre {
   font-family: var(--font-mono);
+}
+
+/* Custom dark scrollbars across modals, sidebars, code blocks, and logs.
+ * Keep scrollbar-width/scrollbar-color scoped to browsers without ::-webkit-scrollbar
+ * (Firefox), so Chromium 121+ renders the sleek borderless rounded thumb instead of
+ * falling back to native OS scrollbar chrome. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.3) transparent;
+  }
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(129, 140, 248, 0.55);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .hidden {
@@ -1632,9 +1670,34 @@ pre {
   flex-direction: column;
   gap: 14px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   -webkit-overflow-scrolling: touch;
   flex: 1;
   min-height: 0;
+}
+.modal-card.modal-wide .modal-body::-webkit-scrollbar,
+.modal-body::-webkit-scrollbar {
+  width: 9px;
+}
+.modal-card.modal-wide .modal-body::-webkit-scrollbar-track,
+.modal-body::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 999px;
+  margin: 8px 0;
+}
+.modal-card.modal-wide .modal-body::-webkit-scrollbar-thumb,
+.modal-body::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.modal-card.modal-wide .modal-body::-webkit-scrollbar-thumb:hover,
+.modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(129, 140, 248, 0.58);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 .engine-options {
   display: grid;
