@@ -6,7 +6,7 @@
   "category": "image",
   "categoryLabel": "图像 · 推荐",
   "featured": true,
-  "runtimeBadge": "WASM + GuidedFilter",
+  "runtimeBadge": "AI 推荐",
   "runtimeTone": "cyan",
   "runtimes": [
     "wasm",
@@ -111,7 +111,7 @@
       {
         "id": "onnx",
         "title": "AI 抠像推理",
-        "kernel": "ONNX Async Stage",
+        "kernel": "AI Matting",
         "kind": "onnx",
         "x": 192,
         "y": 50

@@ -227,28 +227,28 @@ async function getOrCreateSession(modelId, onProgress) {
 
     const tryGpu = Boolean(modelSpec.preferWebGpu) && (await canUseWebGpu());
     let session = null;
-    let ep = "WASM SIMD";
+    let ep = "本地加速";
 
     if (tryGpu) {
       try {
-        onProgress({ stage: `正在初始化 WebGPU 推理会话 (${modelSpec.label})…` });
+        onProgress({ stage: `正在准备硬件加速模型 (${modelSpec.label})…` });
         session = await ort.InferenceSession.create(modelBytes, {
           executionProviders: ["webgpu"],
           graphOptimizationLevel: "all",
         });
-        ep = "WebGPU";
+        ep = "硬件加速";
       } catch (gpuErr) {
-        console.warn("[studio-worker] WebGPU session init failed, falling back to WASM SIMD:", gpuErr);
+        console.warn("[studio-worker] WebGPU session init failed, falling back to CPU:", gpuErr);
       }
     }
 
     if (!session) {
-      onProgress({ stage: `正在初始化 ONNX WASM SIMD 会话 (${modelSpec.label})…` });
+      onProgress({ stage: `正在准备本地模型 (${modelSpec.label})…` });
       session = await ort.InferenceSession.create(modelBytes, {
         executionProviders: ["wasm"],
         graphOptimizationLevel: "all",
       });
-      ep = "WASM SIMD";
+      ep = "本地加速";
     }
 
     const entry = {
@@ -359,7 +359,7 @@ self.onmessage = async (event) => {
       self.postMessage({
         id,
         progress: true,
-        stage: `正在通过 LMFlow WASM (ABI v${meta.lmflowAbiVersion}) 执行图调度…`,
+        stage: "正在通过 LMFlow-AI 引擎处理图像…",
       });
 
       const res = run_rgba_graph(msg.yaml, rgba, msg.width, msg.height);

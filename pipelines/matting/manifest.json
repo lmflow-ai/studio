@@ -6,7 +6,7 @@
   "category": "image",
   "categoryLabel": "图像 · AI",
   "featured": false,
-  "runtimeBadge": "WASM + WebGPU",
+  "runtimeBadge": "AI 在线直跑",
   "runtimeTone": "sky",
   "runtimes": [
     "wasm",
@@ -16,7 +16,7 @@
   "nodeCountLabel": "4 节点 · AI",
   "supportsMaskView": true,
   "defaultSample": "portrait",
-  "summary": "MODNet / RMBG ONNX 推理 + 发丝引导滤波，一键输出高清透明背景或背景替换。",
+  "summary": "AI 智能人像与主体抠像 + 发丝精修，一键输出高清透明背景或背景替换。",
   "heroTitle": "发丝级 AI 智能抠像",
   "heroDesc": "提取连续软 Alpha 蒙版并执行 Guided Filter 发丝精修，支持透明 PNG、纯色、渐变与背景虚化。",
   "cliExample": "lmflow run pipelines/matting/graph.yaml -- input=portrait.jpg bg_mode=transparent refine_radius=4",
@@ -107,7 +107,7 @@
     }
   ],
   "dag": {
-    "summary": "混合异步图 · Preprocess → ONNX Matting → GuidedRefine → MatteCompose",
+    "summary": "智能抠像流 · 图像预处理 → AI 抠像 → 发丝精修 → 图像合成",
     "nodes": [
       {
         "id": "pre",
@@ -120,7 +120,7 @@
       {
         "id": "onnx",
         "title": "AI 抠像推理",
-        "kernel": "ONNX Async Stage",
+        "kernel": "AI Matting",
         "kind": "onnx",
         "x": 192,
         "y": 50

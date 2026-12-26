@@ -38,8 +38,8 @@ function escapeHtmlAttr(str) {
 }
 
 function injectPplMeta(html, ppl) {
-  const title = `${ppl.name} — LMFlow Studio`;
-  const desc = ppl.summary || ppl.heroDesc || "LMFlow Studio 预制算子管线";
+  const title = `${ppl.name} — LMFlow Studio · LMFlow-AI`;
+  const desc = ppl.summary || ppl.heroDesc || "LMFlow Studio by LMFlow-AI";
   const metaTag = `<meta name="lmflow-studio-slug" content="${escapeHtmlAttr(ppl.slug)}" />`;
   const ogTags = [
     `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`,

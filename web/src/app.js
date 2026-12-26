@@ -85,19 +85,18 @@ function isModelCached(modelId) {
    ========================================================== */
 function updateRuntimeBadgeUi() {
   const info = getStudioRuntimeInfo();
-  let label = "初始化 WASM…";
-  let shortLabel = "WASM…";
+  let label = "正在准备引擎…";
+  let shortLabel = "准备中…";
   if (info.ready) {
-    const abi = info.lmflowAbiVersion ? `ABI v${info.lmflowAbiVersion}` : "WASM";
     if (state.lastRunMeta?.engineLabel && state.activeSlug) {
       label = state.lastRunMeta.engineLabel;
-      shortLabel = state.lastRunMeta.ep && state.lastRunMeta.ep.includes("WebGPU") ? "WebGPU" : "WASM";
+      shortLabel = state.lastRunMeta.ep === "硬件加速" ? "硬件加速" : "已就绪";
     } else if (info.webgpuAvailable) {
-      label = `LMFlow WASM · WebGPU (${abi})`;
-      shortLabel = "WebGPU";
+      label = "LMFlow-AI · 硬件加速";
+      shortLabel = "已就绪";
     } else {
-      label = `LMFlow WASM · ${abi}`;
-      shortLabel = "WASM";
+      label = "LMFlow-AI · 本地就绪";
+      shortLabel = "已就绪";
     }
   }
   for (const [btnId, lblId] of [
@@ -119,11 +118,11 @@ function updateRuntimeBadgeUi() {
 function renderRuntimeModal() {
   const info = getStudioRuntimeInfo();
   $("rtCoreVersion").textContent = info.ready
-    ? `lmflow v0.10.0 · Core ABI v${info.lmflowAbiVersion}`
-    : "正在加载 WASM 模块…";
+    ? "LMFlow-AI 引擎已就绪"
+    : "正在准备本地引擎…";
   $("rtOrtBackend").textContent = info.webgpuAvailable
-    ? "WebGPU 可用 + WASM SIMD"
-    : "ONNX WASM SIMD (单线程零头)";
+    ? "硬件加速可用"
+    : "本地高速模式";
 
   const kernels = info.kernels || [];
   $("rtKernelCount").textContent = `${kernels.length} 个`;
@@ -202,7 +201,7 @@ function syncRouteView(slug, searchOverride = null) {
   window.scrollTo(0, 0);
 
   if (!ppl) {
-    document.title = "LMFlow Studio — 预制算子管线广场";
+    document.title = "LMFlow Studio — LMFlow-AI";
     $("pplView").classList.add("hidden");
     $("galleryView").classList.remove("hidden");
     updateRuntimeBadgeUi();
@@ -210,7 +209,7 @@ function syncRouteView(slug, searchOverride = null) {
     return;
   }
 
-  document.title = `${ppl.name} — LMFlow Studio`;
+  document.title = `${ppl.name} — LMFlow Studio · LMFlow-AI`;
   $("galleryView").classList.add("hidden");
   $("pplView").classList.remove("hidden");
   openPipeline(ppl, searchOverride !== null ? searchOverride : window.location.search);
@@ -372,7 +371,7 @@ function renderGallery() {
   $("countAll").textContent = `(${PIPELINES.length})`;
   $("countImage").textContent = `(${imageCount})`;
   $("countVideo").textContent = `(${videoCount})`;
-  $("statWasm").textContent = String(wasmCount);
+  $("statOnline").textContent = String(wasmCount);
 
   document.querySelectorAll("#galleryTabs .cat-pill").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.cat === state.galleryCategory);
@@ -466,7 +465,7 @@ function updateModelPromptOverlay() {
     return;
   }
   state.awaitingModelDownload = true;
-  $("modelPromptText").textContent = `首次运行需按需下载 ${spec.label} (${spec.size}) 到浏览器本地 Cache API，完成后永久离线复用，或直接拖入你的图片开始生成。`;
+  $("modelPromptText").textContent = `首次使用需按需下载 ${spec.label} (${spec.size}) 至本地缓存，完成后可离线复用，或直接拖入你的图片开始生成。`;
   $("modelPromptRunBtn").textContent = `下载 ${spec.label} (${spec.size}) 并生成`;
   overlay.classList.remove("hidden");
 }
@@ -780,7 +779,7 @@ async function runCurrentImagePipeline() {
   banner.classList.remove("hidden");
   barTrack.classList.add("hidden");
   barFill.style.width = "0%";
-  $("progressText").textContent = `正在通过 LMFlow WASM 执行 ${state.ppl.name}…`;
+  $("progressText").textContent = `正在运行 ${state.ppl.name}…`;
 
   try {
     const out = await runStudioPipeline(state.ppl, state.sourceCanvas, state.params, (evt) => {
@@ -819,7 +818,7 @@ async function runCurrentImagePipeline() {
 
     const totalMs = Object.values(state.timings).reduce((a, b) => a + Number(b || 0), 0);
     const cacheTag = out.cacheHit ? " · 蒙版缓存" : "";
-    $("afterTag").textContent = `${state.ppl.shortName} · ${totalMs.toFixed(1)} ms (${out.ep}${cacheTag})`;
+    $("afterTag").textContent = `${state.ppl.shortName} · ${totalMs.toFixed(1)} ms${cacheTag}`;
 
     updateRuntimeBadgeUi();
     renderControls();
@@ -876,10 +875,10 @@ function renderTimingInspector() {
     const pills = [
       { text: `引擎: ${state.lastRunMeta.engineLabel}`, hi: true },
       { text: `总耗时: ${totalMs.toFixed(1)} ms`, hi: false },
-      { text: `LMFlow Pump: ${state.lastRunMeta.steps} steps`, hi: false },
+      { text: `调度步数: ${state.lastRunMeta.steps} 步`, hi: false },
     ];
     if (state.lastRunMeta.cacheHit) {
-      pills.push({ text: "ONNX 蒙版缓存命中 (0 ms)", hi: true });
+      pills.push({ text: "蒙版缓存命中 (0 ms)", hi: true });
     }
     for (const p of pills) {
       const span = document.createElement("span");
@@ -1135,7 +1134,7 @@ function wireEvents() {
       await clearStudioModelCache();
       renderRuntimeModal();
       renderControls();
-      showToast("已清空浏览器 ONNX 模型缓存");
+      showToast("已清空本地模型缓存");
     } catch (err) {
       showToast("清空缓存失败：" + (err?.message || err));
     }
@@ -1166,5 +1165,5 @@ initStudioEngine()
   })
   .catch((err) => {
     console.error("[studio] WASM engine init failed:", err);
-    showToast("LMFlow WASM 初始化失败：" + (err?.message || err));
+    showToast("LMFlow-AI 引擎初始化失败：" + (err?.message || err));
   });

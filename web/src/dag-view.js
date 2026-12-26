@@ -45,7 +45,7 @@ export function renderDagSvg(container, dag, state = {}) {
       ]
         .filter(Boolean)
         .join(" ");
-      const msText = typeof ms === "number" ? ms.toFixed(1) + " ms" : n.kind === "onnx" ? "ONNX" : "";
+      const msText = typeof ms === "number" ? ms.toFixed(1) + " ms" : n.kind === "onnx" ? "AI" : "";
       return (
         '<g class="' + cls + '" transform="translate(' + n.x + "," + n.y + ')">' +
         '<rect class="dag-node-rect" width="' + NODE_W + '" height="' + NODE_H + '" rx="9" />' +

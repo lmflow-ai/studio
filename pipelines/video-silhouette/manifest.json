@@ -6,7 +6,7 @@
   "category": "video",
   "categoryLabel": "视频",
   "featured": false,
-  "runtimeBadge": "lmflow bin 后端",
+  "runtimeBadge": "桌面 CLI",
   "runtimeTone": "amber",
   "runtimes": [
     "backend"
@@ -16,8 +16,8 @@
   "supportsMaskView": false,
   "defaultSample": null,
   "summary": "连接本地或服务端 lmflow CLI 引擎，支持整段视频逐帧抠像、发丝精修与重编码。",
-  "heroTitle": "视频逐帧发丝剪影管线（lmflow bin 后端）",
-  "heroDesc": "通过轻量 HTTP 网关调用原生 lmflow CLI 执行 FFmpeg 抽帧、批量推理与视频重编码，页面同样由 GitHub Pages 托管。",
+  "heroTitle": "视频逐帧发丝剪影管线",
+  "heroDesc": "长视频逐帧处理建议使用 LMFlow-AI 桌面 CLI 运行同一份管线配置，支持批量抽帧、发丝精修与视频重编码。",
   "cliExample": "lmflow run pipelines/video-silhouette/graph.yaml -- input=clip.mp4 output=silhouette.mp4 fps=30",
   "defaults": {
     "model": "modnet_fp32",
@@ -31,7 +31,7 @@
     {
       "key": "model",
       "type": "model",
-      "label": "后端推理模型（ONNX / TensorRT）"
+      "label": "抠像模型"
     },
     {
       "key": "bg_preset",

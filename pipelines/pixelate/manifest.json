@@ -6,7 +6,7 @@
   "category": "image",
   "categoryLabel": "图像",
   "featured": false,
-  "runtimeBadge": "WASM 本地",
+  "runtimeBadge": "在线直跑",
   "runtimeTone": "emerald",
   "runtimes": [
     "wasm",
