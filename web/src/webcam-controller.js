@@ -99,6 +99,12 @@ export class WebcamController {
       this.video.srcObject = null;
       this.video = null;
     }
+    if (this.captureCanvas) {
+      this.captureCanvas.width = 0;
+      this.captureCanvas.height = 0;
+      this.captureCanvas = null;
+      this.captureCtx = null;
+    }
   }
 
   togglePause() {

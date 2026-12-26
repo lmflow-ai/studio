@@ -441,6 +441,8 @@ export const SAMPLE_DEFS = [
 
 const cache = new Map();
 
+const thumbUrlCache = new Map();
+
 export function renderSampleCanvas(sampleId, width = 768, height = 576) {
   const key = sampleId + ":" + width + "x" + height;
   if (cache.has(key)) return cache.get(key);
@@ -448,12 +450,23 @@ export function renderSampleCanvas(sampleId, width = 768, height = 576) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   def.draw(ctx, width, height);
   cache.set(key, canvas);
   return canvas;
 }
 
 export function getSampleThumbUrl(sampleId) {
-  return renderSampleCanvas(sampleId, 280, 210).toDataURL("image/png");
+  if (thumbUrlCache.has(sampleId)) return thumbUrlCache.get(sampleId);
+  const def = SAMPLE_DEFS.find((s) => s.id === sampleId) ?? SAMPLE_DEFS[0];
+  const canvas = document.createElement("canvas");
+  canvas.width = 280;
+  canvas.height = 210;
+  const ctx = canvas.getContext("2d");
+  def.draw(ctx, 280, 210);
+  const url = canvas.toDataURL("image/png");
+  canvas.width = 0;
+  canvas.height = 0;
+  thumbUrlCache.set(sampleId, url);
+  return url;
 }

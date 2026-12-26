@@ -19,6 +19,8 @@ import {
   getStudioRuntimeInfo,
   clearStudioModelCache,
   runStudioPipeline,
+  releaseStudioResources,
+  releaseCanvas,
 } from "./studio-engine.js";
 import {
   DEFAULT_REMOTE_ENDPOINT,
@@ -49,6 +51,7 @@ const state = {
   params: {},
   sampleId: "portrait",
   sourceCanvas: null,
+  sourceOwnedByUser: false,
   sourceLabel: "",
   resultCanvas: null,
   maskCanvas: null,
@@ -333,8 +336,42 @@ function navigateTo(slug, searchStr = "") {
   syncRouteView(slug, searchStr);
 }
 
+function releaseTransientImageCanvases({ keepSource = false } = {}) {
+  if (state.resultCanvas) {
+    releaseCanvas(state.resultCanvas);
+    state.resultCanvas = null;
+  }
+  if (state.maskCanvas) {
+    releaseCanvas(state.maskCanvas);
+    state.maskCanvas = null;
+  }
+  if (!keepSource) {
+    if (state.sourceCanvas && state.sourceOwnedByUser) {
+      releaseCanvas(state.sourceCanvas);
+    }
+    state.sourceCanvas = null;
+    state.sourceOwnedByUser = false;
+  }
+}
+
+function sharesAiModelFamily(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const mattingPair = new Set(["matting", "silhouette"]);
+  return mattingPair.has(a) && mattingPair.has(b);
+}
+
 function syncRouteView(slug, searchOverride = null) {
+  const prevSlug = state.activeSlug;
   stopWebcam(true);
+
+  if (prevSlug !== slug) {
+    state.runToken += 1;
+    releaseTransientImageCanvases({ keepSource: false });
+    const recycleIfAi = !sharesAiModelFamily(prevSlug, slug);
+    releaseStudioResources({ recycleIfAi, force: true });
+  }
+
   state.activeSlug = slug;
   state.lastRunMeta = null;
   state.lastTimeline = null;
@@ -344,6 +381,8 @@ function syncRouteView(slug, searchOverride = null) {
   window.scrollTo(0, 0);
 
   if (!ppl) {
+    releaseCanvas($("beforeCanvas"));
+    releaseCanvas($("afterCanvas"));
     document.title = t("siteTitle");
     $("pplView").classList.add("hidden");
     $("galleryView").classList.remove("hidden");
@@ -577,31 +616,28 @@ async function renderCardThumbnail(canvas, ppl) {
   const src = renderSampleCanvas(ppl.defaultSample || "portrait", w, h);
   ctx.drawImage(src, 0, 0);
 
-  // Avoid triggering multi-MB model downloads or heavy SR tiling on the Gallery overview
-  const defaultModel = ppl.defaults?.model;
-  if (isAiPpl(ppl) && (ppl.slug === "super-res" || !isModelCached(defaultModel))) {
+  // Never load heavy ONNX models just to render small Gallery preview cards
+  // (avoids loading multiple AI models in parallel on the Gallery overview).
+  if (isAiPpl(ppl)) {
     drawStaticAiThumbnail(ctx, ppl, src, w, h);
+    const cacheC = document.createElement("canvas");
+    cacheC.width = w;
+    cacheC.height = h;
+    cacheC.getContext("2d").drawImage(canvas, 0, 0);
+    thumbCache.set(ppl.slug, cacheC);
     return;
   }
 
   try {
     const out = await runStudioPipeline(ppl, src, ppl.defaults || {}, () => {}, { lang: getLang() });
     const sx = Math.floor(w * 0.46);
-    if (ppl.slug === "matting") {
-      const cs = 12;
-      for (let yy = 0; yy < h; yy += cs) {
-        for (let xx = sx; xx < w; xx += cs) {
-          ctx.fillStyle = (Math.floor(xx / cs) + Math.floor(yy / cs)) % 2 === 0 ? "#334155" : "#1e293b";
-          ctx.fillRect(xx, yy, cs, cs);
-        }
-      }
-    }
     ctx.save();
     ctx.beginPath();
     ctx.rect(sx, 0, w - sx, h);
     ctx.clip();
     ctx.drawImage(out.resultCanvas, 0, 0, w, h);
     ctx.restore();
+    releaseCanvas(out.resultCanvas);
     ctx.fillStyle = "rgba(255,255,255,0.9)";
     ctx.fillRect(sx - 1, 0, 2, h);
 
@@ -753,7 +789,11 @@ async function startWebcam() {
       maxWidth: 640,
       onFrame: async (captureCanvas) => {
         if (!state.webcamActive || !state.ppl) return null;
+        if (state.sourceCanvas && state.sourceOwnedByUser) {
+          releaseCanvas(state.sourceCanvas);
+        }
         state.sourceCanvas = captureCanvas;
+        state.sourceOwnedByUser = false;
         state.sourceLabel = t("liveCameraSource");
         drawBeforeCanvas(captureCanvas);
 
@@ -769,13 +809,21 @@ async function startWebcam() {
               $("progressBarFill").style.width = `${Math.min(100, Math.max(2, evt.download.percent))}%`;
             }
           },
-          { liveMode: true, lang: getLang() }
+          {
+            liveMode: true,
+            lang: getLang(),
+            reuseResultCanvas: state.resultCanvas,
+            reuseMaskCanvas: state.maskCanvas,
+          }
         );
         if (!state.webcamActive) return null;
         $("progressBanner").classList.add("hidden");
         $("progressBarTrack").classList.add("hidden");
 
         state.resultCanvas = out.resultCanvas;
+        if (!out.maskCanvas && state.maskCanvas) {
+          releaseCanvas(state.maskCanvas);
+        }
         state.maskCanvas = out.maskCanvas || null;
         state.lastDepthBytes = out.depthBytes || null;
         state.lastDepthDims = out.depthWidth && out.depthHeight ? { w: out.depthWidth, h: out.depthHeight } : null;
@@ -950,8 +998,7 @@ function openPipeline(ppl, searchStr) {
   state.lastRemoteTrace = null;
   state.lastRunMeta = null;
   state.lastRunError = null;
-  state.resultCanvas = null;
-  state.maskCanvas = null;
+  releaseTransientImageCanvases({ keepSource: false });
   state.lastDepthBytes = null;
   state.lastDepthDims = null;
   state.doneNodeIds = new Set();
@@ -1025,7 +1072,11 @@ function loadSampleImage(sampleId, shouldRun = true) {
   // Use a compact crisp resolution for Super-Res sample so 4x upscale shines immediately
   const sampleW = state.ppl?.slug === "super-res" ? 360 : 900;
   const sampleH = state.ppl?.slug === "super-res" ? 240 : 600;
+  if (state.sourceCanvas && state.sourceOwnedByUser) {
+    releaseCanvas(state.sourceCanvas);
+  }
   state.sourceCanvas = renderSampleCanvas(def.id, sampleW, sampleH);
+  state.sourceOwnedByUser = false;
   state.sourceLabel = pick(def, "title");
   state.lastDepthBytes = null;
   state.lastDepthDims = null;
@@ -1058,9 +1109,13 @@ function loadUserImageFile(file) {
     const c = document.createElement("canvas");
     c.width = w;
     c.height = h;
-    c.getContext("2d").drawImage(img, 0, 0, w, h);
+    c.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0, w, h);
+    if (state.sourceCanvas && state.sourceOwnedByUser) {
+      releaseCanvas(state.sourceCanvas);
+    }
     state.sampleId = null;
     state.sourceCanvas = c;
+    state.sourceOwnedByUser = true;
     state.sourceLabel = file.name;
     state.lastDepthBytes = null;
     state.lastDepthDims = null;
@@ -1068,6 +1123,10 @@ function loadUserImageFile(file) {
     drawBeforeCanvas(c);
     refreshInspectorYamlAndCli();
     runCurrentImagePipeline();
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    showToast(t("toastInvalidImage"));
   };
   img.src = url;
 }
@@ -1306,11 +1365,26 @@ async function runCurrentImagePipeline() {
           renderDagInspector();
         }
       },
-      { lang: getLang() }
+      {
+        lang: getLang(),
+        reuseResultCanvas: state.resultCanvas,
+        reuseMaskCanvas: state.maskCanvas,
+      }
     );
-    if (token !== state.runToken) return;
+    if (token !== state.runToken) {
+      if (out.resultCanvas && out.resultCanvas !== state.resultCanvas) {
+        releaseCanvas(out.resultCanvas);
+      }
+      if (out.maskCanvas && out.maskCanvas !== state.maskCanvas) {
+        releaseCanvas(out.maskCanvas);
+      }
+      return;
+    }
 
     state.resultCanvas = out.resultCanvas;
+    if (!out.maskCanvas && state.maskCanvas) {
+      releaseCanvas(state.maskCanvas);
+    }
     state.maskCanvas = out.maskCanvas || null;
     state.lastDepthBytes = out.depthBytes || null;
     state.lastDepthDims =
@@ -1348,12 +1422,13 @@ async function runCurrentImagePipeline() {
     syncDepthRefocusHintUi();
     refreshInspector();
   } catch (err) {
-    console.error(err);
-    if (token === state.runToken) {
-      state.running = false;
-      state.lastRunError = err?.message || String(err);
-      updateModelPromptOverlay();
+    if (err?.code === "WORKER_RECYCLED" || token !== state.runToken) {
+      return;
     }
+    console.error(err);
+    state.running = false;
+    state.lastRunError = err?.message || String(err);
+    updateModelPromptOverlay();
     showToast(t("toastRunErr", { msg: err?.message || err }));
   } finally {
     if (token === state.runToken) {
@@ -1947,6 +2022,10 @@ function wireEvents() {
   };
   window.addEventListener("pointerup", endSliderDrag);
   window.addEventListener("pointercancel", endSliderDrag);
+  window.addEventListener("pagehide", () => {
+    stopWebcam(true);
+    releaseStudioResources({ recycleIfAi: true, force: true });
+  });
 
   $("viewSegmented").addEventListener("click", (e) => {
     const btn = e.target.closest(".seg-btn");
@@ -1969,10 +2048,22 @@ function wireEvents() {
     const isMask = state.viewMode === "alpha" && state.maskCanvas;
     const suffix = isMask ? (state.ppl.slug === "depth-bokeh" ? "-depth" : "-alpha") : "";
     const filename = `lmflow-${state.ppl.slug}${suffix}.png`;
-    const a = document.createElement("a");
-    a.href = target.toDataURL("image/png");
-    a.download = filename;
-    a.click();
+    if (typeof target.toBlob === "function") {
+      target.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      }, "image/png");
+    } else {
+      const a = document.createElement("a");
+      a.href = target.toDataURL("image/png");
+      a.download = filename;
+      a.click();
+    }
     showToast(t("toastExported", { name: filename }));
   };
 

@@ -962,6 +962,20 @@ export class WebGpuStudioEngine {
     this.device = null;
   }
 
+  releaseBuffers() {
+    this._destroyPool();
+    if (this.matteBuf) {
+      try {
+        this.matteBuf.destroy();
+      } catch {
+        // ignore
+      }
+      this.matteBuf = null;
+      this.matteKey = null;
+      this.matteLen = 0;
+    }
+  }
+
   _destroyPool() {
     if (!this.pool) return;
     for (const buf of Object.values(this.pool)) {

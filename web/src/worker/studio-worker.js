@@ -18,7 +18,7 @@ import { AI_MODELS, computeModelInputDims } from "../models.js";
 import { WebGpuStudioEngine } from "./webgpu-kernels.js";
 
 const MODEL_CACHE_NAME = "lmflow-studio-models-v1";
-const MAX_CACHE_ENTRIES = 4;
+const MAX_CACHE_ENTRIES = 1;
 
 let wasmReadyPromise = null;
 let studioMeta = null;
@@ -232,6 +232,22 @@ async function canUseWebGpu() {
   }
 }
 
+async function releaseAllSessions(exceptModelId = null) {
+  const toRelease = [];
+  for (const [id, entry] of sessionCache.entries()) {
+    if (id === exceptModelId) continue;
+    sessionCache.delete(id);
+    toRelease.push(entry);
+  }
+  for (const entry of toRelease) {
+    try {
+      await entry?.session?.release?.();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 async function getOrCreateSession(modelId, onProgress, lang = "zh") {
   if (sessionCache.has(modelId)) {
     return sessionCache.get(modelId);
@@ -244,6 +260,9 @@ async function getOrCreateSession(modelId, onProgress, lang = "zh") {
   const modelSpec = AI_MODELS[modelId] || AI_MODELS.modnet_q8;
   const lbl = modelLabel(modelSpec, lang);
   const task = (async () => {
+    // Enforce single-session residency to prevent multi-model memory stacking.
+    await releaseAllSessions(modelId);
+
     const [ort, modelBytes] = await Promise.all([
       ensureOrt(),
       fetchModelWithProgress(modelSpec, onProgress, lang),
@@ -303,44 +322,56 @@ async function runSessionWithFallback(modelId, modelSpec, sessEntry, inputTensor
   const ort = await ensureOrt();
   let t0 = performance.now();
   let inputTensor = new ort.Tensor("float32", inputTensorData, inputShape);
-  let outputs;
+  let outputs = null;
   try {
-    outputs = await sessEntry.session.run({ [sessEntry.inputName]: inputTensor });
-  } catch (runErr) {
-    if (sessEntry.isGpu) {
-      console.warn("[studio-worker] WebGPU model run failed, falling back to CPU:", runErr);
-      inputTensor.dispose?.();
-      sessionCache.delete(modelId);
-      const modelBytes = await fetchModelWithProgress(modelSpec, () => {}, lang);
-      const cpuSession = await ort.InferenceSession.create(modelBytes, {
-        executionProviders: ["wasm"],
-        graphOptimizationLevel: "all",
-      });
-      sessEntry = {
-        session: cpuSession,
-        isGpu: false,
-        inputName: cpuSession.inputNames[0],
-        outputName: cpuSession.outputNames[0],
-      };
-      sessionCache.set(modelId, sessEntry);
-      t0 = performance.now();
-      inputTensor = new ort.Tensor("float32", inputTensorData, inputShape);
+    try {
       outputs = await sessEntry.session.run({ [sessEntry.inputName]: inputTensor });
-    } else {
-      inputTensor.dispose?.();
-      throw runErr;
+    } catch (runErr) {
+      if (sessEntry.isGpu) {
+        console.warn("[studio-worker] WebGPU model run failed, falling back to CPU:", runErr);
+        inputTensor.dispose?.();
+        inputTensor = null;
+        sessionCache.delete(modelId);
+        try {
+          await sessEntry.session.release?.();
+        } catch {
+          // ignore
+        }
+        const modelBytes = await fetchModelWithProgress(modelSpec, () => {}, lang);
+        const cpuSession = await ort.InferenceSession.create(modelBytes, {
+          executionProviders: ["wasm"],
+          graphOptimizationLevel: "all",
+        });
+        sessEntry = {
+          session: cpuSession,
+          isGpu: false,
+          inputName: cpuSession.inputNames[0],
+          outputName: cpuSession.outputNames[0],
+        };
+        sessionCache.set(modelId, sessEntry);
+        t0 = performance.now();
+        inputTensor = new ort.Tensor("float32", inputTensorData, inputShape);
+        outputs = await sessEntry.session.run({ [sessEntry.inputName]: inputTensor });
+      } else {
+        throw runErr;
+      }
+    }
+    const outTensor = outputs[sessEntry.outputName];
+    const rawData =
+      typeof outTensor.getData === "function" ? await outTensor.getData() : outTensor.data;
+    const copied = new Float32Array(rawData.length);
+    copied.set(rawData);
+    const outDims = Array.from(outTensor.dims || []);
+    const ms = Math.max(0.1, Number((performance.now() - t0).toFixed(2)));
+    return { data: copied, dims: outDims, ms, sessEntry };
+  } finally {
+    inputTensor?.dispose?.();
+    if (outputs) {
+      for (const tensor of Object.values(outputs)) {
+        tensor?.dispose?.();
+      }
     }
   }
-  const outTensor = outputs[sessEntry.outputName];
-  const rawData =
-    typeof outTensor.getData === "function" ? await outTensor.getData() : outTensor.data;
-  const copied = new Float32Array(rawData.length);
-  copied.set(rawData);
-  const outDims = Array.from(outTensor.dims || []);
-  inputTensor.dispose?.();
-  outTensor.dispose?.();
-  const ms = Math.max(0.1, Number((performance.now() - t0).toFixed(2)));
-  return { data: copied, dims: outDims, ms, sessEntry };
 }
 
 function parseNodeStats(statsJson) {
@@ -469,19 +500,18 @@ function computePercentileMinMax(arr, len) {
   return { min: lo, invSpan: Math.abs(hi - lo) > 1e-6 ? 1.0 / (hi - lo) : 1.0 };
 }
 
-function buildFeatherAxis(size, overlap, hasPrev, hasNext) {
+function buildFeatherAxis(size, leftOverlap, rightOverlap) {
   const w = new Float32Array(size);
   w.fill(1.0);
-  if (overlap <= 0) return w;
-  if (hasPrev) {
-    const n = Math.min(overlap, size);
+  if (leftOverlap > 0) {
+    const n = Math.min(leftOverlap, size);
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) / n;
       w[i] = Math.min(w[i], 0.5 - 0.5 * Math.cos(Math.PI * t));
     }
   }
-  if (hasNext) {
-    const n = Math.min(overlap, size);
+  if (rightOverlap > 0) {
+    const n = Math.min(rightOverlap, size);
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) / n;
       const idx = size - 1 - i;
@@ -489,6 +519,22 @@ function buildFeatherAxis(size, overlap, hasPrev, hasNext) {
     }
   }
   return w;
+}
+
+function buildUniformTileStarts(totalLen, tileLen, stride) {
+  if (totalLen <= tileLen) return [0];
+  const starts = [];
+  for (let pos = 0; pos < totalLen; pos += stride) {
+    if (pos + tileLen >= totalLen) {
+      const snapped = totalLen - tileLen;
+      if (starts.length === 0 || starts[starts.length - 1] !== snapped) {
+        starts.push(snapped);
+      }
+      break;
+    }
+    starts.push(pos);
+  }
+  return starts;
 }
 
 self.onmessage = async (event) => {
@@ -520,11 +566,24 @@ self.onmessage = async (event) => {
       return;
     }
 
-    if (type === "clear_model_cache") {
-      sessionCache.clear();
+    if (type === "release_resources") {
       matteCache.clear();
       depthCache.clear();
       srCache.clear();
+      webgpuEngine.releaseBuffers();
+      if (msg.releaseSessions) {
+        await releaseAllSessions();
+      }
+      self.postMessage({ id, ok: true, result: { released: true } });
+      return;
+    }
+
+    if (type === "clear_model_cache") {
+      await releaseAllSessions();
+      matteCache.clear();
+      depthCache.clear();
+      srCache.clear();
+      webgpuEngine.releaseBuffers();
       if (typeof caches !== "undefined") {
         await caches.delete(MODEL_CACHE_NAME);
       }
@@ -584,9 +643,18 @@ self.onmessage = async (event) => {
         }
       }
 
+      let outRgba, outW, outH, outDot, outSteps, stats, timings;
       const res = run_rgba_graph(msg.yaml, rgba, msg.width, msg.height);
-      const outRgba = new Uint8Array(res.rgba);
-      const { stats, timings } = parseNodeStats(res.nodeStatsJson);
+      try {
+        outRgba = new Uint8Array(res.rgba);
+        outW = res.width;
+        outH = res.height;
+        outDot = res.dot;
+        outSteps = res.steps;
+        ({ stats, timings } = parseNodeStats(res.nodeStatsJson));
+      } finally {
+        res.free?.();
+      }
       const timeline =
         msg.slug === "cartoon"
           ? buildCartoonTimeline(timings, "cpu")
@@ -606,13 +674,13 @@ self.onmessage = async (event) => {
           ok: true,
           result: {
             rgbaBuffer: outRgba.buffer,
-            width: res.width,
-            height: res.height,
+            width: outW,
+            height: outH,
             timings,
             nodeStats: stats,
             timeline,
-            dot: res.dot,
-            steps: res.steps,
+            dot: outDot,
+            steps: outSteps,
             engineLabel: `LMFlow-AI · ${epText(false, lang)}`,
             ep: epText(false, lang),
             postBackend: "cpu",
@@ -655,11 +723,16 @@ self.onmessage = async (event) => {
         }
 
         const preYaml = buildPreprocessYaml(modelSpec, dims.width, dims.height);
+        let preMs, inputTensorData, inputShape;
         const preRes = run_preprocess_graph(preYaml, rgba, msg.width, msg.height);
-        const preParsed = parseNodeStats(preRes.nodeStatsJson);
-        const preMs = preParsed.timings.pre ?? 0.5;
-        const inputTensorData = new Float32Array(preRes.tensor);
-        const inputShape = Array.from(preRes.shape);
+        try {
+          const preParsed = parseNodeStats(preRes.nodeStatsJson);
+          preMs = preParsed.timings.pre ?? 0.5;
+          inputTensorData = new Float32Array(preRes.tensor);
+          inputShape = Array.from(preRes.shape);
+        } finally {
+          preRes.free?.();
+        }
 
         if (!msg.liveMode) {
           self.postMessage({
@@ -818,13 +891,17 @@ self.onmessage = async (event) => {
           cachedMatte.matteW,
           cachedMatte.matteH
         );
-        outRgba = new Uint8Array(postRes.rgba);
-        outAlpha = postRes.alpha ? new Uint8Array(postRes.alpha) : null;
-        postParsed = parseNodeStats(postRes.nodeStatsJson);
-        postDot = postRes.dot;
-        postSteps = postRes.steps;
-        postW = postRes.width;
-        postH = postRes.height;
+        try {
+          outRgba = new Uint8Array(postRes.rgba);
+          outAlpha = postRes.alpha ? new Uint8Array(postRes.alpha) : null;
+          postParsed = parseNodeStats(postRes.nodeStatsJson);
+          postDot = postRes.dot;
+          postSteps = postRes.steps;
+          postW = postRes.width;
+          postH = postRes.height;
+        } finally {
+          postRes.free?.();
+        }
       }
 
       const cachedModels = await listCachedModelIds();
@@ -904,11 +981,16 @@ self.onmessage = async (event) => {
           });
         }
         const preYaml = buildPreprocessYaml(modelSpec, dims.width, dims.height);
+        let preMs, inputTensorData, inputShape;
         const preRes = run_preprocess_graph(preYaml, rgba, msg.width, msg.height);
-        const preParsed = parseNodeStats(preRes.nodeStatsJson);
-        const preMs = preParsed.timings.pre ?? 0.5;
-        const inputTensorData = new Float32Array(preRes.tensor);
-        const inputShape = Array.from(preRes.shape);
+        try {
+          const preParsed = parseNodeStats(preRes.nodeStatsJson);
+          preMs = preParsed.timings.pre ?? 0.5;
+          inputTensorData = new Float32Array(preRes.tensor);
+          inputShape = Array.from(preRes.shape);
+        } finally {
+          preRes.free?.();
+        }
 
         if (!msg.liveMode) {
           self.postMessage({
@@ -1047,11 +1129,15 @@ self.onmessage = async (event) => {
           cachedDepth.depthW,
           cachedDepth.depthH
         );
-        outRgba = new Uint8Array(postRes.rgba);
-        outDepthU8 = postRes.alpha ? new Uint8Array(postRes.alpha) : null;
-        postParsed = parseNodeStats(postRes.nodeStatsJson);
-        postDot = postRes.dot;
-        postSteps = postRes.steps;
+        try {
+          outRgba = new Uint8Array(postRes.rgba);
+          outDepthU8 = postRes.alpha ? new Uint8Array(postRes.alpha) : null;
+          postParsed = parseNodeStats(postRes.nodeStatsJson);
+          postDot = postRes.dot;
+          postSteps = postRes.steps;
+        } finally {
+          postRes.free?.();
+        }
       }
 
       const cachedModels = await listCachedModelIds();
@@ -1133,17 +1219,12 @@ self.onmessage = async (event) => {
           lang
         );
 
-        // Compute seamless overlapping tile grid
-        const xs = [];
-        for (let x = 0; x < srcW; x += stride) {
-          xs.push(x);
-          if (x + tileSize >= srcW) break;
-        }
-        const ys = [];
-        for (let y = 0; y < srcH; y += stride) {
-          ys.push(y);
-          if (y + tileSize >= srcH) break;
-        }
+        // Compute uniform-dimension seamless overlapping tile grid (snaps edge tiles so
+        // every tile has identical (tw, th), preventing ONNX Runtime buffer/shader proliferation).
+        const tw = Math.min(tileSize, srcW);
+        const th = Math.min(tileSize, srcH);
+        const xs = buildUniformTileStarts(srcW, tw, stride);
+        const ys = buildUniformTileStarts(srcH, th, stride);
         const totalTiles = xs.length * ys.length;
 
         const out4W = srcW * scaleFactor;
@@ -1157,13 +1238,15 @@ self.onmessage = async (event) => {
 
         for (let yi = 0; yi < ys.length; yi++) {
           const ty = ys[yi];
-          const th = Math.min(tileSize, srcH - ty);
-          const wyArr = buildFeatherAxis(th * scaleFactor, overlap * scaleFactor, yi > 0, yi < ys.length - 1);
+          const topOv = yi > 0 ? Math.max(0, ys[yi - 1] + th - ty) : 0;
+          const botOv = yi < ys.length - 1 ? Math.max(0, ty + th - ys[yi + 1]) : 0;
+          const wyArr = buildFeatherAxis(th * scaleFactor, topOv * scaleFactor, botOv * scaleFactor);
 
           for (let xi = 0; xi < xs.length; xi++) {
             const tx = xs[xi];
-            const tw = Math.min(tileSize, srcW - tx);
-            const wxArr = buildFeatherAxis(tw * scaleFactor, overlap * scaleFactor, xi > 0, xi < xs.length - 1);
+            const leftOv = xi > 0 ? Math.max(0, xs[xi - 1] + tw - tx) : 0;
+            const rightOv = xi < xs.length - 1 ? Math.max(0, tx + tw - xs[xi + 1]) : 0;
+            const wxArr = buildFeatherAxis(tw * scaleFactor, leftOv * scaleFactor, rightOv * scaleFactor);
             tileIdx++;
 
             self.postMessage({
@@ -1178,11 +1261,16 @@ self.onmessage = async (event) => {
 
             // Stage 1 per tile: Rust LMFlow StudioSrTilePreprocess
             const tileYaml = buildSrTileYaml(tx, ty, tw, th);
+            let inputTensorData, inputShape;
             const preRes = run_preprocess_graph(tileYaml, rgba, srcW, srcH);
-            const preParsed = parseNodeStats(preRes.nodeStatsJson);
-            totalPreMs += preParsed.timings.tile_pre ?? 0.2;
-            const inputTensorData = new Float32Array(preRes.tensor);
-            const inputShape = Array.from(preRes.shape);
+            try {
+              const preParsed = parseNodeStats(preRes.nodeStatsJson);
+              totalPreMs += preParsed.timings.tile_pre ?? 0.2;
+              inputTensorData = new Float32Array(preRes.tensor);
+              inputShape = Array.from(preRes.shape);
+            } finally {
+              preRes.free?.();
+            }
 
             // Stage 2 per tile: AI 4x model inference
             const runOut = await runSessionWithFallback(
@@ -1274,6 +1362,7 @@ self.onmessage = async (event) => {
       }
 
       // Stage 3: Rust LMFlow dual-RGBA postprocess graph (StudioSrScaleFinish -> StudioDetailEnhance)
+      let outRgba, postParsed, postW, postH, postDot, postSteps;
       const postRes = run_dual_rgba_graph(
         msg.postYaml,
         rgba,
@@ -1283,8 +1372,16 @@ self.onmessage = async (event) => {
         cachedSr.out4W,
         cachedSr.out4H
       );
-      const outRgba = new Uint8Array(postRes.rgba);
-      const postParsed = parseNodeStats(postRes.nodeStatsJson);
+      try {
+        outRgba = new Uint8Array(postRes.rgba);
+        postParsed = parseNodeStats(postRes.nodeStatsJson);
+        postW = postRes.width;
+        postH = postRes.height;
+        postDot = postRes.dot;
+        postSteps = postRes.steps;
+      } finally {
+        postRes.free?.();
+      }
       const cachedModels = await listCachedModelIds();
 
       const timings = {
@@ -1306,13 +1403,13 @@ self.onmessage = async (event) => {
           ok: true,
           result: {
             rgbaBuffer: outRgba.buffer,
-            width: postRes.width,
-            height: postRes.height,
+            width: postW,
+            height: postH,
             timings,
             nodeStats: postParsed.stats,
             timeline,
-            dot: postRes.dot,
-            steps: postRes.steps,
+            dot: postDot,
+            steps: postSteps,
             tiles: cachedSr.tiles,
             engineLabel: `LMFlow-AI · ${effectiveEp}`,
             ep: effectiveEp,
