@@ -1446,13 +1446,8 @@ pre {
 .cli-side-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
-}
-.note-emerald {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--emerald);
 }
 
 .yaml-toolbar {

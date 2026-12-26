@@ -933,8 +933,7 @@ function applyPipelineHeaderCopy() {
   $("pplRouteBadge").textContent = `/studio/${ppl.slug}`;
   $("sidebarBadge").textContent = pick(ppl, "nodeCountLabel") || `${(ppl.dag?.nodes || []).length}`;
   $("sidebarDesc").textContent = pick(ppl, "heroDesc") || pick(ppl, "summary");
-  $("inspectorYamlPath").textContent = `${ppl.yamlPath}  (read-only preset)`;
-  $("staticRouteNote").textContent = `dist/${ppl.slug}/index.html · HTTP 200`;
+  $("inspectorYamlPath").textContent = ppl.yamlPath;
 
   const alphaBtn = $("alphaViewBtn");
   if (alphaBtn) {
