@@ -14,6 +14,7 @@ let runtimeInfo = {
   lmflowAbiVersion: null,
   kernels: [],
   webgpuAvailable: false,
+  webgpuInfo: { available: false },
   cachedModels: [],
 };
 

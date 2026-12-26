@@ -1,7 +1,17 @@
 import { PIPELINES as RAW_PIPELINES } from "virtual:studio-pipelines";
-import { AI_MODELS, computeModelInputDims } from "./models.js";
+import {
+  AI_MODELS,
+  computeModelInputDims,
+  getModelEffectiveBackend,
+  pickRecommendedModelForTask,
+} from "./models.js";
 
-export { AI_MODELS, computeModelInputDims };
+export {
+  AI_MODELS,
+  computeModelInputDims,
+  getModelEffectiveBackend,
+  pickRecommendedModelForTask,
+};
 
 export const PALETTE_PRESETS = {
   adaptive: { label: "自动色板", colors: null },

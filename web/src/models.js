@@ -12,6 +12,8 @@ export const AI_MODELS = {
     mode: "shortest_edge",
     shortestEdge: 512,
     maxEdge: 768,
+    cpuShortestEdge: 384,
+    cpuMaxEdge: 512,
     divisibleBy: 32,
     mean: [0.5, 0.5, 0.5],
     std: [0.5, 0.5, 0.5],
@@ -31,6 +33,8 @@ export const AI_MODELS = {
     mode: "shortest_edge",
     shortestEdge: 512,
     maxEdge: 768,
+    cpuShortestEdge: 384,
+    cpuMaxEdge: 512,
     divisibleBy: 32,
     mean: [0.5, 0.5, 0.5],
     std: [0.5, 0.5, 0.5],
@@ -51,6 +55,8 @@ export const AI_MODELS = {
     mode: "shortest_edge",
     shortestEdge: 512,
     maxEdge: 768,
+    cpuShortestEdge: 384,
+    cpuMaxEdge: 512,
     divisibleBy: 32,
     mean: [0.5, 0.5, 0.5],
     std: [0.5, 0.5, 0.5],
@@ -107,6 +113,8 @@ export const AI_MODELS = {
     mode: "shortest_edge",
     shortestEdge: 392,
     maxEdge: 518,
+    cpuShortestEdge: 308,
+    cpuMaxEdge: 448,
     divisibleBy: 14,
     mean: [0.485, 0.456, 0.406],
     std: [0.229, 0.224, 0.225],
@@ -142,6 +150,46 @@ export const AI_MODELS = {
   },
 };
 
+/**
+ * Determine whether a model will actually execute on WebGPU or CPU given current runtime capabilities.
+ */
+export function getModelEffectiveBackend(modelSpec, runtimeInfo = null) {
+  if (!modelSpec) return { isGpu: false, reason: "unknown" };
+  if (!modelSpec.preferWebGpu) {
+    return { isGpu: false, reason: "cpu-optimized" };
+  }
+  const gpuAvailable = Boolean(runtimeInfo?.webgpuAvailable);
+  if (!gpuAvailable) {
+    return { isGpu: false, reason: "no-webgpu" };
+  }
+  const hasF16 = Boolean(runtimeInfo?.webgpuInfo?.hasF16);
+  if (modelSpec.requiresShaderF16 && !hasF16) {
+    return { isGpu: false, reason: "no-shader-f16" };
+  }
+  return { isGpu: true, reason: "webgpu" };
+}
+
+/**
+ * Pick the optimal default AI model for a task based on current device GPU & shader-f16 capabilities.
+ */
+export function pickRecommendedModelForTask(task, runtimeInfo = null) {
+  const gpuAvailable = Boolean(runtimeInfo?.webgpuAvailable);
+  const hasF16 = Boolean(runtimeInfo?.webgpuInfo?.hasF16);
+  if (task === "matting") {
+    if (gpuAvailable && hasF16) return "modnet_fp16";
+    if (gpuAvailable) return "modnet_fp32";
+    return "modnet_q8";
+  }
+  if (task === "depth") {
+    if (gpuAvailable && hasF16) return "depth_v2_fp16";
+    return "depth_v2_int8";
+  }
+  if (task === "superres") {
+    return "clear_reality_x4";
+  }
+  return null;
+}
+
 export function computeModelInputDims(modelSpec, srcW, srcH, overrides = null) {
   if (!modelSpec || modelSpec.mode === "fixed") {
     return {
@@ -150,8 +198,15 @@ export function computeModelInputDims(modelSpec, srcW, srcH, overrides = null) {
     };
   }
   const div = modelSpec.divisibleBy || 32;
-  const shortTarget = overrides?.shortestEdge || modelSpec.shortestEdge || 512;
-  const maxEdge = overrides?.maxEdge || modelSpec.maxEdge || 768;
+  const useCpuCompact = Boolean(overrides?.useCpuCompact);
+  const shortTarget =
+    overrides?.shortestEdge ||
+    (useCpuCompact && modelSpec.cpuShortestEdge ? modelSpec.cpuShortestEdge : modelSpec.shortestEdge) ||
+    512;
+  const maxEdge =
+    overrides?.maxEdge ||
+    (useCpuCompact && modelSpec.cpuMaxEdge ? modelSpec.cpuMaxEdge : modelSpec.maxEdge) ||
+    768;
 
   const minSide = Math.max(1, Math.min(srcW, srcH));
   let scale = shortTarget / minSide;

@@ -878,7 +878,16 @@ export class WebGpuStudioEngine {
 
       const software = isSoftwareAdapter(adapter);
       if (software && mode !== "force") {
-        return { available: false, reason: "software-adapter", isSoftware: true };
+        const info = adapter.info || {};
+        return {
+          available: false,
+          reason: "software-adapter",
+          isSoftware: true,
+          vendor: info.vendor || "",
+          architecture: info.architecture || "",
+          device: info.device || "",
+          description: info.description || "",
+        };
       }
 
       const wantTimestamp = adapter.features?.has("timestamp-query") ?? false;
@@ -926,8 +935,11 @@ export class WebGpuStudioEngine {
         available: true,
         isSoftware: software,
         hasTimestamp,
+        hasF16,
         vendor: this.adapterInfo.vendor || "",
         architecture: this.adapterInfo.architecture || "",
+        device: this.adapterInfo.device || "",
+        description: this.adapterInfo.description || "",
       };
     } catch (err) {
       this.dispose();

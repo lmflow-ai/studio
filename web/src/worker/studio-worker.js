@@ -17,7 +17,7 @@ import initWasm, {
   run_dual_rgba_graph,
 } from "../wasm-pkg/lmflow_studio_wasm.js";
 import wasmUrl from "../wasm-pkg/lmflow_studio_wasm_bg.wasm?url";
-import { AI_MODELS, computeModelInputDims } from "../models.js";
+import { AI_MODELS, computeModelInputDims, getModelEffectiveBackend } from "../models.js";
 import { WebGpuStudioEngine } from "./webgpu-kernels.js";
 
 const MODEL_CACHE_NAME = "lmflow-studio-models-v1";
@@ -73,8 +73,8 @@ function modelLabel(spec, lang) {
 }
 
 function epText(isGpu, lang) {
-  if (isEn(lang)) return isGpu ? "GPU Accelerated" : "Local Engine";
-  return isGpu ? "硬件加速" : "本地加速";
+  if (isEn(lang)) return isGpu ? "GPU Accelerated" : "Local CPU";
+  return isGpu ? "硬件加速" : "本地 CPU";
 }
 
 function modelCacheKey(modelId) {
@@ -908,11 +908,18 @@ self.onmessage = async (event) => {
       const cacheHit = Boolean(cachedMatte);
 
       if (!cachedMatte) {
+        const gpuReadyForPre = await canUseWebGpu();
+        const plannedExec = getModelEffectiveBackend(modelSpec, {
+          webgpuAvailable: gpuReadyForPre,
+          webgpuInfo: { hasF16: webgpuEngine.hasF16 },
+        });
         const dims = computeModelInputDims(
           modelSpec,
           msg.width,
           msg.height,
-          msg.liveMode ? { shortestEdge: 256, maxEdge: 384 } : null
+          msg.liveMode
+            ? { shortestEdge: 256, maxEdge: 384 }
+            : { useCpuCompact: !plannedExec.isGpu }
         );
         if (!msg.liveMode) {
           self.postMessage({
@@ -1186,11 +1193,18 @@ self.onmessage = async (event) => {
       const cacheHit = Boolean(cachedDepth);
 
       if (!cachedDepth) {
+        const gpuReadyForPre = await canUseWebGpu();
+        const plannedExec = getModelEffectiveBackend(modelSpec, {
+          webgpuAvailable: gpuReadyForPre,
+          webgpuInfo: { hasF16: webgpuEngine.hasF16 },
+        });
         const dims = computeModelInputDims(
           modelSpec,
           msg.width,
           msg.height,
-          msg.liveMode ? { shortestEdge: 224, maxEdge: 294 } : null
+          msg.liveMode
+            ? { shortestEdge: 224, maxEdge: 294 }
+            : { useCpuCompact: !plannedExec.isGpu }
         );
         if (!msg.liveMode) {
           self.postMessage({

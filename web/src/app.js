@@ -8,6 +8,8 @@ import {
   getPipelineHref,
   buildShareUrl,
   parseParamsFromSearch,
+  getModelEffectiveBackend,
+  pickRecommendedModelForTask,
 } from "./pipelines.js";
 import { SAMPLE_DEFS, renderSampleCanvas } from "./samples.js";
 import { renderDagSvg } from "./dag-view.js";
@@ -101,6 +103,7 @@ const state = {
   running: false,
   runToken: 0,
   awaitingModelDownload: false,
+  userLockedModel: false,
   lastRunError: null,
   // Custom backdrop for dual-image AI matting fusion
   customBgCanvas: null,
@@ -200,6 +203,7 @@ function updateRuntimeBadgeUi() {
       const isGpu =
         state.lastRunMeta.ep === "硬件加速" ||
         state.lastRunMeta.ep === "GPU" ||
+        state.lastRunMeta.ep === "GPU Accelerated" ||
         state.lastRunMeta.backend === "webgpu" ||
         state.lastRunMeta.backend === "gpu";
       shortLabel = isGpu ? t("engineGpuShort") : t("engineReadyShort");
@@ -302,10 +306,79 @@ function renderRemoteEngineSection() {
   }
 }
 
+function formatAdapterLabel(gpuInfo) {
+  if (!gpuInfo) return "";
+  const parts = [gpuInfo.description, gpuInfo.device, gpuInfo.vendor, gpuInfo.architecture]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+  const uniq = [];
+  for (const p of parts) {
+    if (!uniq.some((u) => u.toLowerCase().includes(p.toLowerCase()))) uniq.push(p);
+  }
+  return uniq.slice(0, 2).join(" · ");
+}
+
+function buildAccelDiagnostic(info) {
+  if (!info?.ready) return null;
+  const g = info.webgpuInfo || {};
+  if (info.webgpuAvailable) {
+    const adapter = formatAdapterLabel(g) || t("diagGpuDefaultAdapter");
+    const f16 = g.hasF16 ? t("diagGpuF16Yes") : t("diagGpuF16No");
+    return { tone: "gpu", text: t("diagGpuActive", { adapter, f16 }) };
+  }
+  const reason = g.reason || "no-adapter";
+  if (reason === "no-navigator-gpu") {
+    return { tone: "cpu", text: t("diagNoNavigatorGpu") };
+  }
+  if (reason === "no-adapter") {
+    return { tone: "cpu", text: t("diagNoAdapter") };
+  }
+  if (reason === "software-adapter") {
+    const adapter = formatAdapterLabel(g) || "Software Renderer";
+    return { tone: "cpu", text: t("diagSoftwareAdapter", { adapter }) };
+  }
+  if (reason === "disabled") {
+    return { tone: "cpu", text: t("diagDisabled") };
+  }
+  return { tone: "cpu", text: t("diagFallbackGeneric", { reason }) };
+}
+
+function describeModelExecTip(exec) {
+  if (!exec) return "";
+  if (exec.isGpu) return t("modelExecGpuTip");
+  if (exec.reason === "no-webgpu") return t("modelExecNoGpuTip");
+  if (exec.reason === "no-shader-f16") return t("modelExecNoF16Tip");
+  return t("modelExecCpuOptTip");
+}
+
+function applyAutoRecommendedModel(ppl) {
+  if (!ppl || !isAiPpl(ppl) || state.userLockedModel) return false;
+  const info = getStudioRuntimeInfo();
+  if (!info?.ready) return false;
+  const task = getAiTaskForPpl(ppl);
+  const rec = pickRecommendedModelForTask(task, info);
+  if (rec && AI_MODELS[rec] && state.params.model !== rec) {
+    state.params.model = rec;
+    return true;
+  }
+  return false;
+}
+
 function renderRuntimeModal() {
   const info = getStudioRuntimeInfo();
   $("rtCoreVersion").textContent = info.ready ? t("modalEngineReady") : t("modalEnginePreparing");
   $("rtOrtBackend").textContent = info.webgpuAvailable ? t("modalAccelGpu") : t("modalAccelCpu");
+
+  const diagEl = $("rtAccelDiag");
+  if (diagEl) {
+    const diag = buildAccelDiagnostic(info);
+    if (diag) {
+      diagEl.textContent = diag.text;
+      diagEl.className = `rt-accel-diag ${diag.tone}`;
+    } else {
+      diagEl.className = "rt-accel-diag hidden";
+    }
+  }
 
   renderRemoteEngineSection();
 
@@ -324,11 +397,15 @@ function renderRuntimeModal() {
   list.innerHTML = "";
   for (const [id, m] of Object.entries(AI_MODELS)) {
     const cached = isModelCached(id);
+    const exec = getModelEffectiveBackend(m, info);
     const row = document.createElement("div");
     row.className = "model-cache-row";
     row.innerHTML = `
       <div>
-        <strong>${pick(m, "label")} (${m.size})</strong>
+        <div class="model-cache-title-row">
+          <strong>${pick(m, "label")} (${m.size})</strong>
+          <span class="model-exec-badge ${exec.isGpu ? "gpu" : "cpu"}" title="${describeModelExecTip(exec)}">${exec.isGpu ? "GPU" : "CPU"}</span>
+        </div>
         <small>${pick(m, "hint")}</small>
       </div>
       <span class="cache-pill ${cached ? "cached" : "remote"}">${cached ? t("modelCached") : t("modelOnDemand")}</span>
@@ -1181,9 +1258,11 @@ function updateModelPromptOverlay() {
     return;
   }
   state.awaitingModelDownload = true;
-  const label = pick(spec, "label");
+  const exec = getModelEffectiveBackend(spec, getStudioRuntimeInfo());
+  const baseLabel = pick(spec, "label");
+  const label = `${baseLabel} (${exec.isGpu ? "GPU" : "CPU"})`;
   $("modelPromptText").textContent = t("modelPromptDesc", { label, size: spec.size });
-  $("modelPromptRunBtn").textContent = t("modelPromptBtn", { label, size: spec.size });
+  $("modelPromptRunBtn").textContent = t("modelPromptBtn", { label: baseLabel, size: spec.size });
   overlay.classList.remove("hidden");
   syncSidebarCtaUi();
 }
@@ -1208,6 +1287,8 @@ function applyPipelineHeaderCopy() {
 function openPipeline(ppl, searchStr) {
   state.ppl = ppl;
   state.params = parseParamsFromSearch(ppl, searchStr);
+  state.userLockedModel = new URLSearchParams(searchStr || "").has("model");
+  applyAutoRecommendedModel(ppl);
   state.timings = {};
   state.lastTimeline = null;
   state.lastRemoteTrace = null;
@@ -1473,9 +1554,11 @@ function renderControls() {
       group.innerHTML = `<div class="ctrl-label-row"><span>${ctrlLabel}</span></div><div class="model-grid"></div>`;
       const grid = group.querySelector(".model-grid");
       const filterTask = ctrl.task || ctrl.modelFilter || getAiTaskForPpl(ppl);
+      const rtInfo = getStudioRuntimeInfo();
       for (const [mKey, m] of Object.entries(AI_MODELS)) {
         if (filterTask && m.task !== filterTask) continue;
         const cached = isModelCached(mKey);
+        const exec = getModelEffectiveBackend(m, rtInfo);
         const b = document.createElement("button");
         b.type = "button";
         b.dataset.model = mKey;
@@ -1485,10 +1568,14 @@ function renderControls() {
             <strong>${pick(m, "label")}</strong>
             <em class="model-mini-tag ${cached ? "cached" : "remote"}">${cached ? t("modelCached") : t("modelOnDemandShort")}</em>
           </div>
-          <span>${m.size}</span>
+          <div class="model-card-foot">
+            <span>${m.size}</span>
+            <span class="model-exec-badge ${exec.isGpu ? "gpu" : "cpu"}">${exec.isGpu ? "GPU" : "CPU"}</span>
+          </div>
         `;
-        b.title = pick(m, "hint");
+        b.title = `${pick(m, "hint")} · ${describeModelExecTip(exec)}`;
         b.addEventListener("click", () => {
+          state.userLockedModel = true;
           state.params[ctrl.key] = mKey;
           renderControls();
           refreshInspectorYamlAndCli();
@@ -3185,10 +3272,14 @@ initStudioEngine()
       return;
     }
     if (state.ppl && isAiPpl(state.ppl)) {
+      applyAutoRecommendedModel(state.ppl);
       renderControls();
+      refreshInspectorYamlAndCli();
       const modelId = getSelectedModelId(state.ppl, state.params);
       if (state.awaitingModelDownload && isModelCached(modelId)) {
         runCurrentImagePipeline();
+      } else {
+        updateModelPromptOverlay();
       }
     }
   })
