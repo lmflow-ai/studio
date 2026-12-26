@@ -2252,15 +2252,16 @@ function applyEmbedModeFromQuery() {
   document.body.classList.toggle("embed-mode", state.embedMode);
   document.body.classList.toggle("embed-no-controls", state.embedNoControls);
 
+  const footerBar = $("embedFooterBar");
+  if (footerBar) {
+    footerBar.classList.toggle("hidden", !state.embedMode);
+  }
   const openFull = $("embedOpenFullBtn");
-  if (openFull) {
-    openFull.classList.toggle("hidden", !state.embedMode);
-    if (state.embedMode) {
-      const fullUrl = new URL(window.location.href);
-      fullUrl.searchParams.delete("embed");
-      fullUrl.searchParams.delete("controls");
-      openFull.href = fullUrl.toString();
-    }
+  if (openFull && state.embedMode) {
+    const fullUrl = new URL(window.location.href);
+    fullUrl.searchParams.delete("embed");
+    fullUrl.searchParams.delete("controls");
+    openFull.href = fullUrl.toString();
   }
 }
 

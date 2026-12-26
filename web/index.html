@@ -403,6 +403,18 @@
           </div>
         </div>
       </section>
+
+      <!-- EMBED MODE IN-FLOW FOOTER BAR (NEVER OVERLAPS SIDEBAR OR CANVAS) -->
+      <footer id="embedFooterBar" class="embed-footer-bar hidden">
+        <div class="embed-footer-brand">
+          <img src="/favicon.svg" alt="" width="16" height="16" />
+          <strong>LMFlow Studio</strong>
+          <span class="embed-footer-org">LMFlow-AI</span>
+        </div>
+        <a id="embedOpenFullBtn" class="embed-open-full" href="#" target="_blank" rel="noopener">
+          <span data-i18n="embedOpenFull">在 LMFlow Studio 完整打开 ↗</span>
+        </a>
+      </footer>
     </div>
 
     <!-- RUNTIME & MODEL CACHE MODAL -->
@@ -582,12 +594,6 @@
         </div>
       </div>
     </div>
-
-    <!-- EMBED MODE FLOATING WATERMARK LINK -->
-    <a id="embedOpenFullBtn" class="embed-open-full hidden" href="#" target="_blank" rel="noopener">
-      <img src="/favicon.svg" alt="" width="15" height="15" />
-      <span data-i18n="embedOpenFull">在 LMFlow Studio 完整打开 ↗</span>
-    </a>
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
