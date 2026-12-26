@@ -1,0 +1,64 @@
+name: Validate Studio Pipelines & Build
+
+on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "pipelines/**"
+      - "crates/**"
+      - "web/**"
+      - "scripts/**"
+      - "schemas/**"
+      - "package.json"
+      - "vite.config.js"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Validate all pipeline manifests & graph YAML
+        run: npm run validate:ppls
+
+      - name: Setup Rust (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: Install wasm-bindgen-cli 0.2.126 and wasm-opt
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.126/wasm-bindgen-0.2.126-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /tmp
+          cp /tmp/wasm-bindgen-0.2.126-x86_64-unknown-linux-musl/wasm-bindgen "$HOME/.cargo/bin/wasm-bindgen"
+          chmod +x "$HOME/.cargo/bin/wasm-bindgen"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binaryen
+
+      - name: Run Rust LMFlow graph unit tests
+        run: cargo test
+
+      - name: Compile Rust WASM kernels
+        run: bash scripts/build-wasm.sh
+
+      - name: Verify Vite multi-route production build
+        env:
+          STUDIO_BASE: /studio/
+        run: npm run build

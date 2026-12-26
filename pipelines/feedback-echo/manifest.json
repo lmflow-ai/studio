@@ -1,0 +1,191 @@
+{
+  "slug": "feedback-echo",
+  "order": 4,
+  "name": "反馈回路光影残影 PPL",
+  "nameEn": "Feedback Loop Echo",
+  "shortName": "反馈光影",
+  "shortNameEn": "Feedback Echo",
+  "category": "image",
+  "categoryLabel": "图像",
+  "categoryLabelEn": "Image",
+  "featured": false,
+  "supportsWebcam": true,
+  "author": {
+    "name": "LMFlow-AI",
+    "github": "lmflow-ai"
+  },
+  "runtimeBadge": "反馈回路",
+  "runtimeBadgeEn": "Feedback Loop",
+  "runtimeTone": "cyan",
+  "runtimes": [
+    "wasm",
+    "backend"
+  ],
+  "defaultRuntime": "wasm",
+  "nodeCountLabel": "1 节点 · back_edges 环",
+  "nodeCountLabelEn": "1 Node · Cyclic Loop",
+  "supportsMaskView": false,
+  "defaultSample": "cyberpunk",
+  "summary": "LMFlow 原生 back_edges 有环数据流：静态多步霓虹光轨迭代，开启摄像头即享实时帧间长曝光残影与时域降噪。",
+  "summaryEn": "Native LMFlow back_edges cyclic state loop: iterative neon light trails on stills and real-time persistent motion echoes or temporal EMA denoising on Live Webcam.",
+  "heroTitle": "原生 back_edges 反馈回路光影",
+  "heroTitleEn": "Native back_edges Cyclic Light Echo",
+  "heroDesc": "节点输出经由 back_edges 直接回流为下一帧状态输入，静态图执行多步迭代，实时摄像头持续保留帧间反馈状态。",
+  "heroDescEn": "Node output feeds directly back into the next tick via back_edges — runs iterative light-trail ticks on stills and persistent cross-frame memory on Live Webcam.",
+  "cliExample": "lmflow run pipelines/feedback-echo/graph.yaml -- input=photo.png mode=neon_echo decay=0.78",
+  "defaults": {
+    "mode": "neon_echo",
+    "iterations": 6,
+    "decay": 0.78,
+    "drift_x": 7,
+    "drift_y": -3,
+    "hue_shift": 28
+  },
+  "controls": [
+    {
+      "key": "mode",
+      "type": "chips",
+      "label": "反馈模式",
+      "labelEn": "Feedback Mode",
+      "options": [
+        {
+          "value": "neon_echo",
+          "label": "霓虹残影",
+          "labelEn": "Neon Echo"
+        },
+        {
+          "value": "dream_glow",
+          "label": "梦幻光晕",
+          "labelEn": "Dream Glow"
+        },
+        {
+          "value": "temporal_denoise",
+          "label": "时域降噪",
+          "labelEn": "Temporal EMA"
+        }
+      ]
+    },
+    {
+      "key": "iterations",
+      "type": "range",
+      "label": "静态反馈步数",
+      "labelEn": "Still Feedback Ticks",
+      "min": 2,
+      "max": 14,
+      "step": 1,
+      "unit": "步",
+      "unitEn": " ticks"
+    },
+    {
+      "key": "decay",
+      "type": "range",
+      "label": "残影衰减系数",
+      "labelEn": "Feedback Decay",
+      "min": 0.25,
+      "max": 0.94,
+      "step": 0.02
+    },
+    {
+      "key": "drift_x",
+      "type": "range",
+      "label": "水平光轨位移",
+      "labelEn": "Horizontal Drift",
+      "min": -18,
+      "max": 18,
+      "step": 1,
+      "unit": "px",
+      "visibleWhen": {
+        "key": "mode",
+        "in": [
+          "neon_echo",
+          "dream_glow"
+        ]
+      }
+    },
+    {
+      "key": "drift_y",
+      "type": "range",
+      "label": "垂直光轨位移",
+      "labelEn": "Vertical Drift",
+      "min": -18,
+      "max": 18,
+      "step": 1,
+      "unit": "px",
+      "visibleWhen": {
+        "key": "mode",
+        "in": [
+          "neon_echo",
+          "dream_glow"
+        ]
+      }
+    },
+    {
+      "key": "hue_shift",
+      "type": "range",
+      "label": "每步色相偏移",
+      "labelEn": "Hue Shift / Tick",
+      "min": -90,
+      "max": 90,
+      "step": 4,
+      "unit": "°",
+      "visibleWhen": {
+        "key": "mode",
+        "in": [
+          "neon_echo",
+          "dream_glow"
+        ]
+      }
+    }
+  ],
+  "dag": {
+    "summary": "rgba → feedback_echo ⇄ back_edges: [out] → out",
+    "summaryEn": "rgba → feedback_echo ⇄ back_edges: [out] → out",
+    "nodes": [
+      {
+        "id": "in",
+        "title": "输入帧 t",
+        "titleEn": "Frame t",
+        "kernel": "rgba",
+        "kind": "io",
+        "x": 30,
+        "y": 42
+      },
+      {
+        "id": "feedback_echo",
+        "title": "反馈融合节点",
+        "titleEn": "Feedback Echo",
+        "kernel": "StudioFeedbackEcho",
+        "kind": "kernel",
+        "x": 248,
+        "y": 42
+      },
+      {
+        "id": "out",
+        "title": "输出帧",
+        "titleEn": "Frame Out",
+        "kernel": "out",
+        "kind": "io",
+        "x": 468,
+        "y": 42
+      }
+    ],
+    "edges": [
+      {
+        "from": "in",
+        "to": "feedback_echo",
+        "port": "rgba"
+      },
+      {
+        "from": "feedback_echo",
+        "to": "out",
+        "port": "out"
+      },
+      {
+        "from": "feedback_echo",
+        "to": "feedback_echo",
+        "port": "back_edges: out",
+        "backEdge": true
+      }
+    ]
+  }
+}

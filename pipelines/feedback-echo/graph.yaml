@@ -1,0 +1,22 @@
+# LMFlow Studio — Native Cyclic Feedback Loop (/studio/feedback-echo)
+# Demonstrates LMFlow first-class back_edges cyclic state feedback.
+stats: full
+executors:
+  - { name: web, type: DelegatingExecutor }
+
+input_ports: [rgba]
+output_ports: [out]
+
+nodes:
+  - name: feedback_echo
+    kernel: StudioFeedbackEcho
+    executor: web
+    input_ports: [rgba, out]
+    output_ports: [out]
+    back_edges: [out]
+    options:
+      mode: {{mode}}
+      decay: {{decay}}
+      drift_x: {{drift_x}}
+      drift_y: {{drift_y}}
+      hue_shift: {{hue_shift}}

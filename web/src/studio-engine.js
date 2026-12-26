@@ -440,6 +440,45 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
 
   const isAiMatting = ppl.slug === "matting" || ppl.slug === "silhouette";
 
+  if (ppl.slug === "feedback-echo") {
+    const yaml = hydrateYaml(ppl, params, { width, height });
+    const res = await callWorker(
+      {
+        type: "run_feedback",
+        slug: ppl.slug,
+        yaml,
+        params,
+        iterations: Number(params.iterations ?? 6),
+        rgbaBuffer: rgbaCopy.buffer,
+        width,
+        height,
+        lang,
+        liveMode,
+      },
+      [rgbaCopy.buffer],
+      onProgress
+    );
+
+    const resultCanvas = rgbaToCanvas(res.rgbaBuffer, res.width, res.height, reuseResultCanvas);
+    return {
+      resultCanvas,
+      maskCanvas: null,
+      timings: res.timings || {},
+      nodeStats: res.nodeStats || [],
+      skippedNodes: res.skippedNodes || [],
+      outputMeta: res.outputMeta || {},
+      timeline: res.timeline || [],
+      dot: res.dot || "",
+      diagDot: res.diagDot || "",
+      steps: res.steps || 0,
+      engineLabel: res.engineLabel || "LMFlow-AI",
+      ep: res.ep || "",
+      postBackend: res.postBackend || "cpu",
+      cacheHit: false,
+      abiVersion: res.abiVersion,
+    };
+  }
+
   if (!isAiMatting) {
     const yaml = hydrateYaml(ppl, params, { width, height });
     const res = await callWorker(
@@ -465,8 +504,11 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
       maskCanvas: null,
       timings: res.timings || {},
       nodeStats: res.nodeStats || [],
+      skippedNodes: res.skippedNodes || [],
+      outputMeta: res.outputMeta || {},
       timeline: res.timeline || [],
       dot: res.dot || "",
+      diagDot: res.diagDot || "",
       steps: res.steps || 0,
       engineLabel: res.engineLabel || "LMFlow-AI",
       ep: res.ep || "",
@@ -478,14 +520,70 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
 
   const modelId = requestedModelId;
   const modelSpec = AI_MODELS[modelId] || AI_MODELS.modnet_q8;
-  const postYaml = hydrateYaml(ppl, params, {
+  const useCustomBg = ppl.slug === "matting" && params?.bg_mode === "custom" && Boolean(opts.bgCanvas);
+  let postYaml = hydrateYaml(ppl, params, {
     width,
     height,
     auto_normalize: Boolean(modelSpec.autoNormalize),
   });
 
+  let bgRgba = null;
+  if (useCustomBg) {
+    // Aspect-fill (cover) resize background canvas to exact foreground (width, height)
+    const bgSrc = opts.bgCanvas;
+    const fitCanvas = document.createElement("canvas");
+    fitCanvas.width = width;
+    fitCanvas.height = height;
+    const fctx = fitCanvas.getContext("2d", { willReadFrequently: true });
+    const sw = bgSrc.width || width;
+    const sh = bgSrc.height || height;
+    const scale = Math.max(width / sw, height / sh);
+    const dw = sw * scale;
+    const dh = sh * scale;
+    fctx.drawImage(bgSrc, (width - dw) * 0.5, (height - dh) * 0.5, dw, dh);
+    bgRgba = extractTransferableRgba(fctx, width, height);
+    releaseCanvas(fitCanvas);
+
+    postYaml = [
+      `# LMFlow Studio — Dual-Image Matting Fusion (/studio/matting)`,
+      `# Model: ${modelId}`,
+      `stats: full`,
+      `executors:`,
+      `  - { name: web, type: DelegatingExecutor }`,
+      `input_ports: [rgba, matte, bg_rgba]`,
+      `output_ports: [out, refined_alpha]`,
+      `nodes:`,
+      `  - name: upsample`,
+      `    kernel: StudioMatteUpsample`,
+      `    executor: web`,
+      `    input_ports: [matte, rgba]`,
+      `    output_ports: [soft_alpha]`,
+      `    options:`,
+      `      auto_normalize: ${Boolean(modelSpec.autoNormalize)}`,
+      `  - name: refine`,
+      `    kernel: StudioGuidedRefine`,
+      `    executor: web`,
+      `    input_ports: [rgba, soft_alpha]`,
+      `    output_ports: [refined_alpha]`,
+      `    options:`,
+      `      radius: ${params.refine_radius ?? 4}`,
+      `      eps: 0.001`,
+      `      feather: ${params.feather ?? 1}`,
+      `  - name: compose`,
+      `    kernel: StudioBgImageCompose`,
+      `    executor: web`,
+      `    input_ports: [rgba, refined_alpha, bg_rgba]`,
+      `    output_ports: [out]`,
+      `    options:`,
+      `      blur_radius: ${Math.round(Number(params.bg_blur ?? 0))}`,
+      `      decontaminate: true`,
+    ].join("\n");
+  }
+
   activeAiModelId = modelId;
   hasLoadedAiInWorker = true;
+  const transfers = [rgbaCopy.buffer];
+  if (bgRgba) transfers.push(bgRgba.buffer);
   const res = await callWorker(
     {
       type: "run_matting",
@@ -495,12 +593,15 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
       params,
       postYaml,
       rgbaBuffer: rgbaCopy.buffer,
+      bgRgbaBuffer: bgRgba ? bgRgba.buffer : null,
+      bgWidth: bgRgba ? width : 0,
+      bgHeight: bgRgba ? height : 0,
       width,
       height,
       lang,
       liveMode,
     },
-    [rgbaCopy.buffer],
+    transfers,
     onProgress
   );
 
@@ -526,6 +627,52 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
     postBackend: res.postBackend || "cpu",
     cacheHit: Boolean(res.cacheHit),
     cachedModels: res.cachedModels || runtimeInfo.cachedModels,
+    abiVersion: res.abiVersion,
+  };
+}
+
+/**
+ * Execute an arbitrary user-edited LMFlow YAML graph directly inside the Studio Web Worker.
+ * Supports standard DAGs, conditional type: route graphs, and cyclic back_edges graphs.
+ */
+export async function runCustomYamlGraph(yaml, srcCanvas, onProgress = () => {}, opts = {}) {
+  await initStudioEngine();
+  const lang = opts.lang || "zh";
+  const width = srcCanvas.width;
+  const height = srcCanvas.height;
+  const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
+  const rgbaCopy = extractTransferableRgba(srcCtx, width, height);
+
+  const res = await callWorker(
+    {
+      type: "run_custom_yaml",
+      yaml,
+      iterations: Number(opts.iterations ?? 5),
+      rgbaBuffer: rgbaCopy.buffer,
+      width,
+      height,
+      lang,
+    },
+    [rgbaCopy.buffer],
+    onProgress
+  );
+
+  const resultCanvas = rgbaToCanvas(res.rgbaBuffer, res.width, res.height, opts.reuseResultCanvas || null);
+  return {
+    resultCanvas,
+    maskCanvas: null,
+    timings: res.timings || {},
+    nodeStats: res.nodeStats || [],
+    skippedNodes: res.skippedNodes || [],
+    outputMeta: res.outputMeta || {},
+    timeline: res.timeline || [],
+    dot: res.dot || "",
+    diagDot: res.diagDot || "",
+    steps: res.steps || 0,
+    engineLabel: res.engineLabel || "LMFlow-AI",
+    ep: res.ep || "",
+    postBackend: res.postBackend || "cpu",
+    cacheHit: false,
     abiVersion: res.abiVersion,
   };
 }

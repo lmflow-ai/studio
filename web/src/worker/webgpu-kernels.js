@@ -1034,7 +1034,7 @@ export class WebGpuStudioEngine {
       packedAlphaBytes,
       srcRgba: d.createBuffer({ size: rgbaBytes, usage: S | GPUBufferUsage.COPY_DST }),
       rgbaA: d.createBuffer({ size: rgbaBytes, usage: S | GPUBufferUsage.COPY_SRC }),
-      rgbaB: d.createBuffer({ size: rgbaBytes, usage: S }),
+      rgbaB: d.createBuffer({ size: rgbaBytes, usage: S | GPUBufferUsage.COPY_DST }),
       scalarA: d.createBuffer({ size: rgbaBytes, usage: S }),
       scalarB: d.createBuffer({ size: rgbaBytes, usage: S }),
       readRgba: d.createBuffer({ size: rgbaBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
@@ -1486,18 +1486,36 @@ export class WebGpuStudioEngine {
     let uSilhouette = null;
     let doDecontaminate = false;
     let doBlurBg = false;
+    let useCustomBg = false;
+    let customBgBlur = false;
 
     if (!isSilhouette) {
       const bgModeStr = String(params.bg_mode || "transparent").toLowerCase();
+      const hasCustomBg = bgModeStr === "custom" && opts.bgRgba && opts.bgRgba.byteLength === pool.rgbaBytes;
       const bgModeCode =
-        bgModeStr === "solid" ? 1 : bgModeStr === "gradient" ? 2 : bgModeStr === "blur" ? 3 : 0;
+        hasCustomBg
+          ? 3
+          : bgModeStr === "solid"
+          ? 1
+          : bgModeStr === "gradient"
+          ? 2
+          : bgModeStr === "blur"
+          ? 3
+          : 0;
       const defaultC1 = bgModeStr === "gradient" ? "#312e81" : "#ffffff";
       const defaultC2 = bgModeStr === "gradient" ? "#0ea5e9" : "#0f172a";
       const bg1 = parseHexRgb(params.bg_color || defaultC1, [49, 46, 129]);
       const bg2 = parseHexRgb(params.bg_color_2 || defaultC2, [14, 165, 233]);
-      const blurRadius = Math.round(clampNum(params.blur_radius, 2, 48, 14));
+      const blurRadius = hasCustomBg
+        ? Math.round(clampNum(params.bg_blur ?? 0, 0, 32, 0))
+        : Math.round(clampNum(params.blur_radius, 2, 48, 14));
       doDecontaminate = params.decontaminate !== false;
-      doBlurBg = bgModeCode === 3 && blurRadius > 0;
+      useCustomBg = hasCustomBg;
+      customBgBlur = hasCustomBg && blurRadius > 0;
+      doBlurBg = (!hasCustomBg && bgModeCode === 3 && blurRadius > 0) || customBgBlur;
+      if (useCustomBg) {
+        this.device.queue.writeBuffer(pool.rgbaB, 0, opts.bgRgba.buffer, opts.bgRgba.byteOffset, pool.rgbaBytes);
+      }
 
       if (doDecontaminate) {
         uBoxDecH = slab.alloc(16, (dv, o) => {
@@ -1654,20 +1672,22 @@ export class WebGpuStudioEngine {
         this._dispatch2d(enc, pipes.boxMean, [uBoxDecH, { buffer: pool.vec4A }, { buffer: pool.vec4B }], wgX, wgY);
         this._dispatch2d(enc, pipes.boxMean, [uBoxDecV, { buffer: pool.vec4B }, { buffer: pool.vec4C }], wgX, wgY);
       }
-      if (doBlurBg) {
+      if (useCustomBg || doBlurBg) {
         this._dispatch2d(
           enc,
           pipes.rgbaToVec4,
-          [uDim, { buffer: pool.srcRgba }, { buffer: pool.vec4A }],
+          [uDim, { buffer: useCustomBg ? pool.rgbaB : pool.srcRgba }, { buffer: pool.vec4A }],
           wgX,
           wgY,
           startedComposeTs ? undefined : this._tsDesc(4, null)
         );
         startedComposeTs = true;
-        this._dispatch2d(enc, pipes.boxMean, [uBoxBlurH, { buffer: pool.vec4A }, { buffer: pool.vec4B }], wgX, wgY);
-        this._dispatch2d(enc, pipes.boxMean, [uBoxBlurV, { buffer: pool.vec4B }, { buffer: pool.vec4A }], wgX, wgY);
-        this._dispatch2d(enc, pipes.boxMean, [uBoxBlurH, { buffer: pool.vec4A }, { buffer: pool.vec4B }], wgX, wgY);
-        this._dispatch2d(enc, pipes.boxMean, [uBoxBlurV, { buffer: pool.vec4B }, { buffer: pool.vec4A }], wgX, wgY);
+        if (doBlurBg) {
+          this._dispatch2d(enc, pipes.boxMean, [uBoxBlurH, { buffer: pool.vec4A }, { buffer: pool.vec4B }], wgX, wgY);
+          this._dispatch2d(enc, pipes.boxMean, [uBoxBlurV, { buffer: pool.vec4B }, { buffer: pool.vec4A }], wgX, wgY);
+          this._dispatch2d(enc, pipes.boxMean, [uBoxBlurH, { buffer: pool.vec4A }, { buffer: pool.vec4B }], wgX, wgY);
+          this._dispatch2d(enc, pipes.boxMean, [uBoxBlurV, { buffer: pool.vec4B }, { buffer: pool.vec4A }], wgX, wgY);
+        }
       }
       this._dispatch2d(
         enc,

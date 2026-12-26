@@ -1,6 +1,6 @@
 {
   "slug": "silhouette",
-  "order": 4,
+  "order": 6,
   "name": "发丝剪影 PPL",
   "nameEn": "Hair Silhouette PPL",
   "shortName": "发丝级 AI 剪影",
@@ -190,5 +190,9 @@
         "port": "refined"
       }
     ]
+  },
+  "author": {
+    "name": "LMFlow-AI",
+    "github": "lmflow-ai"
   }
 }

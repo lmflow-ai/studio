@@ -1,6 +1,6 @@
 {
   "slug": "depth-bokeh",
-  "order": 5,
+  "order": 7,
   "name": "AI 深度景深 PPL",
   "nameEn": "AI Depth Bokeh PPL",
   "shortName": "AI 深度景深",
@@ -217,5 +217,9 @@
         "port": "out"
       }
     ]
+  },
+  "author": {
+    "name": "LMFlow-AI",
+    "github": "lmflow-ai"
   }
 }

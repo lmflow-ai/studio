@@ -53,6 +53,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Validate pipeline manifests & YAML bindings
+        run: npm run validate:ppls
+
       - name: Run Rust LMFlow graph unit tests
         run: cargo test
 

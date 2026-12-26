@@ -55,6 +55,9 @@ export function getPipelineBySlug(slug) {
 export function isControlVisible(ctrl, params) {
   if (!ctrl.visibleWhen) return true;
   if (typeof ctrl.visibleWhen === "function") return Boolean(ctrl.visibleWhen(params));
+  if (Array.isArray(ctrl.visibleWhen.in)) {
+    return ctrl.visibleWhen.in.includes(params[ctrl.visibleWhen.key]);
+  }
   return params[ctrl.visibleWhen.key] === ctrl.visibleWhen.equals;
 }
 

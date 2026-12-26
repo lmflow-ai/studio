@@ -1,6 +1,6 @@
 {
   "slug": "matting",
-  "order": 3,
+  "order": 5,
   "name": "AI 抠像 PPL",
   "nameEn": "AI Matting PPL",
   "shortName": "智能抠像",
@@ -35,6 +35,8 @@
     "model": "modnet_q8",
     "bg_mode": "transparent",
     "bg_color": "#6366f1",
+    "bg_preset": "cyberpunk",
+    "bg_blur": 0,
     "blur_radius": 14,
     "refine_radius": 4,
     "feather": 1
@@ -71,8 +73,37 @@
           "value": "blur",
           "label": "背景虚化",
           "labelEn": "Bokeh Blur"
+        },
+        {
+          "value": "custom",
+          "label": "自定义背景",
+          "labelEn": "Custom Image"
         }
       ]
+    },
+    {
+      "key": "bg_preset",
+      "type": "bg_image",
+      "label": "背景图片（双图融合）",
+      "labelEn": "Backdrop Image (Dual-Input)",
+      "visibleWhen": {
+        "key": "bg_mode",
+        "equals": "custom"
+      }
+    },
+    {
+      "key": "bg_blur",
+      "type": "range",
+      "label": "自定义背景虚化",
+      "labelEn": "Backdrop Blur",
+      "min": 0,
+      "max": 24,
+      "step": 2,
+      "unit": "px",
+      "visibleWhen": {
+        "key": "bg_mode",
+        "equals": "custom"
+      }
     },
     {
       "key": "bg_color",
@@ -199,5 +230,9 @@
         "port": "refined"
       }
     ]
+  },
+  "author": {
+    "name": "LMFlow-AI",
+    "github": "lmflow-ai"
   }
 }

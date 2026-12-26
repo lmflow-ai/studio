@@ -1,0 +1,205 @@
+{
+  "slug": "smart-enhance",
+  "order": 3,
+  "name": "智能自路由增强 PPL",
+  "nameEn": "Adaptive Route Enhance",
+  "shortName": "智能路由增强",
+  "shortNameEn": "Route Enhance",
+  "category": "image",
+  "categoryLabel": "图像",
+  "categoryLabelEn": "Image",
+  "featured": false,
+  "supportsWebcam": true,
+  "author": {
+    "name": "LMFlow-AI",
+    "github": "lmflow-ai"
+  },
+  "runtimeBadge": "动态路由",
+  "runtimeBadgeEn": "Dynamic Route",
+  "runtimeTone": "amber",
+  "runtimes": [
+    "wasm",
+    "backend"
+  ],
+  "defaultRuntime": "wasm",
+  "nodeCountLabel": "6 节点 · 条件路由",
+  "nodeCountLabelEn": "6 Nodes · Route DAG",
+  "supportsMaskView": false,
+  "defaultSample": "cyberpunk",
+  "summary": "LMFlow 原生条件路由节点按画面亮度与对比度自动选路：暗光提亮 / 对比拉伸 / 电影调色，未命中分支零开销跳过。",
+  "summaryEn": "Native LMFlow conditional type: route node inspects luminance & contrast metadata to dispatch Low-Light, Auto-Tone, or Film Grade, skipping unmatched branches.",
+  "heroTitle": "条件路由自适应图像增强",
+  "heroTitleEn": "Conditional-Route Adaptive Enhancement",
+  "heroDesc": "分析节点零拷贝附加 Packet Metadata，原生 type: route 节点动态派发到最佳增强支路并由 immediate 策略即时汇聚。",
+  "heroDescEn": "Telemetry node attaches Packet metadata zero-copy; native type: route dispatches the optimal enhancement branch and merges via immediate policy.",
+  "cliExample": "lmflow run pipelines/smart-enhance/graph.yaml -- input=photo.png dark_threshold=0.20 contrast_threshold=0.18 strength=0.85",
+  "defaults": {
+    "dark_threshold": 0.2,
+    "contrast_threshold": 0.18,
+    "strength": 0.85,
+    "vibrance": 0.25
+  },
+  "controls": [
+    {
+      "key": "dark_threshold",
+      "type": "range",
+      "label": "暗光路由阈值 (luma <)",
+      "labelEn": "Low-Light Threshold (luma <)",
+      "min": 0.1,
+      "max": 0.78,
+      "step": 0.02
+    },
+    {
+      "key": "contrast_threshold",
+      "type": "range",
+      "label": "低对比路由阈值 (contrast <)",
+      "labelEn": "Flat-Contrast Threshold (<)",
+      "min": 0.05,
+      "max": 0.45,
+      "step": 0.01
+    },
+    {
+      "key": "strength",
+      "type": "range",
+      "label": "增强强度",
+      "labelEn": "Enhancement Strength",
+      "min": 0.1,
+      "max": 1.4,
+      "step": 0.05
+    },
+    {
+      "key": "vibrance",
+      "type": "range",
+      "label": "自然饱和度",
+      "labelEn": "Vibrance",
+      "min": -0.2,
+      "max": 0.8,
+      "step": 0.05
+    }
+  ],
+  "dag": {
+    "summary": "analyze → router (type: route) ⇉ [night_boost | tone_stretch | film_grade] → join (immediate)",
+    "summaryEn": "analyze → router (type: route) ⇉ [night_boost | tone_stretch | film_grade] → join (immediate)",
+    "nodes": [
+      {
+        "id": "in",
+        "title": "输入图像",
+        "titleEn": "Input Image",
+        "kernel": "rgba",
+        "kind": "io",
+        "x": 10,
+        "y": 74
+      },
+      {
+        "id": "analyze",
+        "title": "画面分析",
+        "titleEn": "Telemetry",
+        "kernel": "StudioImageAnalyze",
+        "kind": "kernel",
+        "x": 168,
+        "y": 74
+      },
+      {
+        "id": "router",
+        "title": "条件路由",
+        "titleEn": "Route Node",
+        "kernel": "type: route",
+        "kind": "route",
+        "x": 326,
+        "y": 74
+      },
+      {
+        "id": "night_boost",
+        "title": "暗光提亮",
+        "titleEn": "Night Boost",
+        "kernel": "StudioLowLightBoost",
+        "kind": "kernel",
+        "x": 492,
+        "y": 10
+      },
+      {
+        "id": "tone_stretch",
+        "title": "对比拉伸",
+        "titleEn": "Auto Tone",
+        "kernel": "StudioAutoTone",
+        "kind": "kernel",
+        "x": 492,
+        "y": 74
+      },
+      {
+        "id": "film_grade",
+        "title": "电影调色",
+        "titleEn": "Film Grade",
+        "kernel": "StudioFilmGrade",
+        "kind": "kernel",
+        "x": 492,
+        "y": 138
+      },
+      {
+        "id": "join",
+        "title": "即时汇聚",
+        "titleEn": "Route Join",
+        "kernel": "StudioRouteJoin",
+        "kind": "kernel",
+        "x": 658,
+        "y": 74
+      },
+      {
+        "id": "out",
+        "title": "增强输出",
+        "titleEn": "Output",
+        "kernel": "out",
+        "kind": "io",
+        "x": 816,
+        "y": 74
+      }
+    ],
+    "edges": [
+      {
+        "from": "in",
+        "to": "analyze",
+        "port": "rgba"
+      },
+      {
+        "from": "analyze",
+        "to": "router",
+        "port": "analyzed"
+      },
+      {
+        "from": "router",
+        "to": "night_boost",
+        "port": "dark_branch"
+      },
+      {
+        "from": "router",
+        "to": "tone_stretch",
+        "port": "flat_branch"
+      },
+      {
+        "from": "router",
+        "to": "film_grade",
+        "port": "balanced"
+      },
+      {
+        "from": "night_boost",
+        "to": "join",
+        "port": "night_out"
+      },
+      {
+        "from": "tone_stretch",
+        "to": "join",
+        "port": "tone_out"
+      },
+      {
+        "from": "film_grade",
+        "to": "join",
+        "port": "film_out"
+      },
+      {
+        "from": "join",
+        "to": "out",
+        "port": "out"
+      }
+    ]
+  }
+}

@@ -12,16 +12,34 @@ import {
 import { SAMPLE_DEFS, renderSampleCanvas } from "./samples.js";
 import { renderDagSvg } from "./dag-view.js";
 import { renderTimelineView } from "./timeline-view.js";
-import { WebcamController, hasWebcamSupport } from "./webcam-controller.js";
+import { WebcamController, hasWebcamSupport, hasRecordingSupport } from "./webcam-controller.js";
+import {
+  EXPORT_FORMATS,
+  formatByteSize,
+  buildExportCanvas,
+  encodeExportCanvas,
+  triggerBlobDownload,
+  copyCanvasToClipboard,
+} from "./export-utils.js";
 import { getLang, toggleLang, onLangChange, t, pick, applyStaticI18n } from "./i18n.js";
 import {
   initStudioEngine,
   getStudioRuntimeInfo,
   clearStudioModelCache,
   runStudioPipeline,
+  runCustomYamlGraph,
   releaseStudioResources,
   releaseCanvas,
 } from "./studio-engine.js";
+import {
+  PLAYGROUND_KERNEL_CATALOG,
+  PLAYGROUND_PRESETS,
+  buildDagFromYaml,
+  encodeYamlForHash,
+  decodeYamlFromHash,
+  buildIframeSnippet,
+  buildCliRunSnippet,
+} from "./yaml-playground.js";
 import {
   DEFAULT_REMOTE_ENDPOINT,
   getRemoteEngineState,
@@ -64,16 +82,41 @@ const state = {
   lastRemoteTrace: null,
   lastRunMeta: null,
   doneNodeIds: new Set(),
+  skippedNodeIds: new Set(),
+  lastOutputMeta: null,
   activeNodeId: null,
+  // Interactive YAML Playground & Embed mode state
+  yamlEditMode: false,
+  customYamlActive: false,
+  customYamlText: "",
+  customYamlDag: null,
+  yamlError: "",
+  embedMode: false,
+  embedNoControls: false,
+  embedTab: "iframe",
+  embedHeight: 640,
+  embedHideControls: false,
   inspectorTab: "dag",
   inspectorCollapsed: typeof window !== "undefined" && window.matchMedia("(max-width: 768px)").matches,
   running: false,
   runToken: 0,
   awaitingModelDownload: false,
   lastRunError: null,
+  // Custom backdrop for dual-image AI matting fusion
+  customBgCanvas: null,
+  customBgLabel: "",
+  // Multi-format export & collage modal state
+  exportLayout: "result",
+  exportFormat: "png",
+  exportQuality: 92,
+  exportWatermark: false,
+  exportPreviewToken: 0,
+  exportLastBlob: null,
   // Live webcam state
   webcamActive: false,
   webcamPaused: false,
+  webcamRecording: false,
+  webcamRecordElapsedMs: 0,
   lastWebcamInspectorRefresh: 0,
   // Local/remote lmflow studio video execution state
   videoFile: null,
@@ -708,6 +751,7 @@ function renderGallery() {
           <span class="card-meta">${pick(ppl, "nodeCountLabel")}</span>
         </div>
         <p class="card-desc">${pick(ppl, "summary")}</p>
+        ${ppl.author?.name ? `<div class="card-author">${ppl.author.github ? `<a href="https://github.com/${encodeURIComponent(ppl.author.github)}" target="_blank" rel="noopener">${t("authorBy", { name: ppl.author.name })}</a>` : `<span>${t("authorBy", { name: ppl.author.name })}</span>`}</div>` : ""}
       </div>
       <div class="card-foot">
         <button class="card-url-pill" type="button" data-copy-slug="${ppl.slug}" title="${t("copyCardTitle")}">
@@ -734,6 +778,7 @@ function renderGallery() {
         <span class="file-chip indigo">manifest.json</span>
         <span class="file-chip cyan">graph.yaml</span>
       </div>
+      <a class="add-contribute-link" href="https://github.com/lmflow-ai/studio/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">${t("contributeCardAction")}</a>
     `;
     grid.appendChild(addCard);
   }
@@ -742,6 +787,109 @@ function renderGallery() {
 /* ==========================================================
    LIVE WEBCAM STREAMING CONTROLLER
    ========================================================== */
+function formatRecTimer(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function renderProceduralBackdrop(preset, w = 960, h = 640) {
+  if (preset === "cyberpunk" || preset === "botanical") {
+    return renderSampleCanvas(preset, w, h);
+  }
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  if (preset === "sunset") {
+    const g = ctx.createLinearGradient(0, 0, w * 0.85, h);
+    g.addColorStop(0, "#1e1b4b");
+    g.addColorStop(0.45, "#be185d");
+    g.addColorStop(0.78, "#f97316");
+    g.addColorStop(1, "#fde68a");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    const sun = ctx.createRadialGradient(w * 0.72, h * 0.34, 10, w * 0.72, h * 0.34, w * 0.42);
+    sun.addColorStop(0, "rgba(255, 247, 214, 0.75)");
+    sun.addColorStop(0.4, "rgba(251, 146, 60, 0.25)");
+    sun.addColorStop(1, "rgba(251, 146, 60, 0)");
+    ctx.fillStyle = sun;
+    ctx.fillRect(0, 0, w, h);
+  } else {
+    // Soft luminous studio backdrop
+    const g = ctx.createRadialGradient(w * 0.5, h * 0.38, w * 0.05, w * 0.5, h * 0.5, w * 0.75);
+    g.addColorStop(0, "#334155");
+    g.addColorStop(0.55, "#1e293b");
+    g.addColorStop(1, "#090d16");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    const rim = ctx.createRadialGradient(w * 0.22, h * 0.2, 8, w * 0.22, h * 0.2, w * 0.48);
+    rim.addColorStop(0, "rgba(99, 102, 241, 0.32)");
+    rim.addColorStop(1, "rgba(99, 102, 241, 0)");
+    ctx.fillStyle = rim;
+    ctx.fillRect(0, 0, w, h);
+    const rim2 = ctx.createRadialGradient(w * 0.82, h * 0.78, 8, w * 0.82, h * 0.78, w * 0.45);
+    rim2.addColorStop(0, "rgba(34, 211, 238, 0.22)");
+    rim2.addColorStop(1, "rgba(34, 211, 238, 0)");
+    ctx.fillStyle = rim2;
+    ctx.fillRect(0, 0, w, h);
+  }
+  return c;
+}
+
+const bgPresetCache = new Map();
+function getCustomBackdropCanvas() {
+  if (state.params.bg_preset === "upload" && state.customBgCanvas) {
+    return state.customBgCanvas;
+  }
+  const preset = state.params.bg_preset && state.params.bg_preset !== "upload" ? state.params.bg_preset : "cyberpunk";
+  if (!bgPresetCache.has(preset)) {
+    bgPresetCache.set(preset, renderProceduralBackdrop(preset, 960, 640));
+  }
+  return bgPresetCache.get(preset);
+}
+
+function loadCustomBackdropFile(file) {
+  if (!file || !file.type.startsWith("image/")) {
+    showToast(t("toastInvalidImage"));
+    return;
+  }
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    URL.revokeObjectURL(url);
+    const maxEdge = 1280;
+    let w = img.naturalWidth;
+    let h = img.naturalHeight;
+    if (Math.max(w, h) > maxEdge) {
+      const s = maxEdge / Math.max(w, h);
+      w = Math.round(w * s);
+      h = Math.round(h * s);
+    }
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    c.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0, w, h);
+    if (state.customBgCanvas) releaseCanvas(state.customBgCanvas);
+    state.customBgCanvas = c;
+    state.customBgLabel = file.name;
+    state.params.bg_mode = "custom";
+    state.params.bg_preset = "upload";
+    renderControls();
+    refreshInspector();
+    showToast(t("toastBgLoaded"));
+    if (state.ppl?.slug === "matting" && !state.awaitingModelDownload && !state.webcamActive) {
+      runCurrentImagePipeline();
+    }
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    showToast(t("toastInvalidImage"));
+  };
+  img.src = url;
+}
+
 function syncWebcamUi() {
   const ppl = state.ppl;
   const toggleBtn = $("webcamToggleBtn");
@@ -758,9 +906,66 @@ function syncWebcamUi() {
     $("webcamLiveBadge").classList.toggle("paused", state.webcamPaused);
     $("webcamLiveText").textContent = state.webcamPaused ? t("webcamPausedBadge") : t("webcamLiveBadge");
     $("webcamPauseBtn").textContent = state.webcamPaused ? t("webcamResumeBtn") : t("webcamPauseBtn");
+    const recBtn = $("webcamRecordBtn");
+    if (recBtn) {
+      recBtn.classList.toggle("hidden", !hasRecordingSupport());
+      recBtn.classList.toggle("recording", state.webcamRecording);
+      $("webcamRecordText").textContent = state.webcamRecording
+        ? t("webcamRecStop", { time: formatRecTimer(state.webcamRecordElapsedMs) })
+        : t("webcamRecStart");
+    }
   }
   syncDepthRefocusHintUi();
   syncSidebarCtaUi();
+}
+
+function toggleWebcamRecording() {
+  if (!state.webcamActive) return;
+  if (!hasRecordingSupport()) {
+    showToast(t("toastRecUnsupported"));
+    return;
+  }
+  if (webcam.isRecording()) {
+    webcam.stopRecording({ discard: false });
+    state.webcamRecording = false;
+    state.webcamRecordElapsedMs = 0;
+    syncWebcamUi();
+    return;
+  }
+  try {
+    const targetCanvas = $("afterCanvas");
+    webcam.startRecording(targetCanvas, {
+      fps: 30,
+      maxDurationMs: 60000,
+      onTick: ({ elapsedMs }) => {
+        state.webcamRecording = true;
+        state.webcamRecordElapsedMs = elapsedMs;
+        const txt = $("webcamRecordText");
+        if (txt) {
+          txt.textContent = t("webcamRecStop", { time: formatRecTimer(elapsedMs) });
+        }
+      },
+      onDone: (res) => {
+        state.webcamRecording = false;
+        state.webcamRecordElapsedMs = 0;
+        syncWebcamUi();
+        if (res?.blob && res.blob.size > 0) {
+          const slug = state.ppl?.slug || "live";
+          const filename = `lmflow-${slug}-live.${res.ext}`;
+          triggerBlobDownload(res.blob, filename);
+          showToast(t("toastRecSaved", { name: filename, size: formatByteSize(res.blob.size) }));
+        }
+      },
+    });
+    state.webcamRecording = true;
+    state.webcamRecordElapsedMs = 0;
+    syncWebcamUi();
+    showToast(t("toastRecStarted"));
+  } catch (err) {
+    state.webcamRecording = false;
+    syncWebcamUi();
+    showToast(err?.message || t("toastRecUnsupported"));
+  }
 }
 
 function stopWebcam(silent = false) {
@@ -768,6 +973,8 @@ function stopWebcam(silent = false) {
   webcam.stop();
   state.webcamActive = false;
   state.webcamPaused = false;
+  state.webcamRecording = false;
+  state.webcamRecordElapsedMs = 0;
   syncWebcamUi();
   if (!silent) showToast(t("webcamStopped"));
 }
@@ -814,6 +1021,7 @@ async function startWebcam() {
             lang: getLang(),
             reuseResultCanvas: state.resultCanvas,
             reuseMaskCanvas: state.maskCanvas,
+            bgCanvas: state.ppl?.slug === "matting" && state.params.bg_mode === "custom" ? getCustomBackdropCanvas() : null,
           }
         );
         if (!state.webcamActive) return null;
@@ -889,10 +1097,12 @@ function syncDepthRefocusHintUi() {
 function syncSidebarCtaUi() {
   const genBtn = $("generateBtn");
   const expBtn = $("exportBtn");
+  const copyImgBtn = $("copyImageBtn");
   const ppl = state.ppl;
   if (!genBtn || !expBtn || !ppl) return;
 
   if (ppl.category === "video") {
+    copyImgBtn?.classList.add("hidden");
     const connected = getRemoteEngineState().status === "connected";
     genBtn.dataset.ctaAction = "video-run";
     if (state.videoJobRunning) {
@@ -908,6 +1118,11 @@ function syncSidebarCtaUi() {
     expBtn.textContent = t("ctaVideoDownload");
     expBtn.classList.toggle("hidden", !state.videoResultDownloadUrl);
     return;
+  }
+
+  if (copyImgBtn) {
+    copyImgBtn.classList.remove("hidden");
+    copyImgBtn.disabled = !state.resultCanvas;
   }
 
   if (state.webcamActive) {
@@ -934,7 +1149,7 @@ function syncSidebarCtaUi() {
     genBtn.dataset.ctaAction = "image-run";
     genBtn.textContent = t("ctaRetry");
     genBtn.disabled = false;
-    expBtn.textContent = t("ctaExportPng");
+    expBtn.textContent = t("ctaExportOpen");
     expBtn.classList.toggle("hidden", !state.resultCanvas);
   } else {
     genBtn.dataset.ctaAction = "image-export";
@@ -942,7 +1157,7 @@ function syncSidebarCtaUi() {
       const maskLbl = pick(ppl, "maskViewLabel") || t("viewAlpha");
       genBtn.textContent = t("ctaExportMask", { label: maskLbl });
     } else {
-      genBtn.textContent = t("ctaExportPng");
+      genBtn.textContent = t("ctaExportOpen");
     }
     genBtn.disabled = !state.resultCanvas;
     expBtn.classList.add("hidden");
@@ -1002,9 +1217,17 @@ function openPipeline(ppl, searchStr) {
   state.lastDepthBytes = null;
   state.lastDepthDims = null;
   state.doneNodeIds = new Set();
+  state.skippedNodeIds = new Set();
+  state.lastOutputMeta = null;
   state.activeNodeId = null;
+  state.yamlEditMode = false;
+  state.customYamlActive = false;
+  state.customYamlText = "";
+  state.customYamlDag = null;
+  state.yamlError = "";
 
   $("focusCrosshair")?.classList.add("hidden");
+  $("telemetryPillBar")?.classList.add("hidden");
   applyPipelineHeaderCopy();
   updateRuntimeBadgeUi();
   syncWebcamUi();
@@ -1024,7 +1247,11 @@ function openPipeline(ppl, searchStr) {
       syncViewTabs();
     }
     renderSamplePills();
-    loadSampleImage(ppl.defaultSample || "portrait", false);
+    const qsSample = new URLSearchParams(searchStr || "").get("sample");
+    const initialSample = SAMPLE_DEFS.some((s) => s.id === qsSample)
+      ? qsSample
+      : ppl.defaultSample || "portrait";
+    loadSampleImage(initialSample, false);
     const ac = $("afterCanvas");
     ac.width = state.sourceCanvas.width;
     ac.height = state.sourceCanvas.height;
@@ -1039,8 +1266,11 @@ function openPipeline(ppl, searchStr) {
   refreshInspector();
 
   if (!isVideo) {
+    const hasHashYaml = (window.location.hash || "").includes("yaml=");
     const modelId = getSelectedModelId(ppl, state.params);
-    if (!isAiPpl(ppl) || isModelCached(modelId)) {
+    if (hasHashYaml) {
+      $("modelPromptOverlay").classList.add("hidden");
+    } else if (!isAiPpl(ppl) || isModelCached(modelId)) {
       $("modelPromptOverlay").classList.add("hidden");
       runCurrentImagePipeline();
     } else {
@@ -1214,6 +1444,8 @@ function renderControls() {
         refreshInspectorYamlAndCli();
       });
       input.addEventListener("change", () => {
+        state.customYamlActive = false;
+        state.customYamlDag = null;
         if (ppl.category === "image" && !state.awaitingModelDownload && !state.webcamActive) {
           runCurrentImagePipeline();
         }
@@ -1229,7 +1461,7 @@ function renderControls() {
         b.addEventListener("click", () => {
           state.params[ctrl.key] = opt.value;
           renderControls();
-          refreshInspectorYamlAndCli();
+          refreshInspector();
           if (ppl.category === "image" && !state.awaitingModelDownload && !state.webcamActive) {
             runCurrentImagePipeline();
           }
@@ -1293,6 +1525,48 @@ function renderControls() {
           }
         });
         row.appendChild(b);
+      }
+    } else if (ctrl.type === "bg_image") {
+      const presets = [
+        { id: "cyberpunk", label: t("bgImagePresetCyber") },
+        { id: "botanical", label: t("bgImagePresetBotanical") },
+        { id: "studio", label: t("bgImagePresetStudio") },
+        { id: "sunset", label: t("bgImagePresetSunset") },
+      ];
+      group.innerHTML = `
+        <div class="ctrl-label-row">
+          <span>${ctrlLabel}</span>
+          <span class="ctrl-val">${val === "upload" && state.customBgLabel ? state.customBgLabel.slice(0, 14) : ""}</span>
+        </div>
+        <div class="chip-grid bg-preset-grid"></div>
+        <div class="bg-upload-row">
+          <button type="button" class="btn-outline-sm bg-upload-btn">${t("bgImageUploadBtn")}</button>
+          <canvas class="bg-thumb-preview" width="52" height="34"></canvas>
+        </div>
+      `;
+      const grid = group.querySelector(".bg-preset-grid");
+      for (const p of presets) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip-btn" + (val === p.id ? " active" : "");
+        b.textContent = p.label;
+        b.addEventListener("click", () => {
+          state.params[ctrl.key] = p.id;
+          renderControls();
+          refreshInspector();
+          if (ppl.category === "image" && !state.awaitingModelDownload && !state.webcamActive) {
+            runCurrentImagePipeline();
+          }
+        });
+        grid.appendChild(b);
+      }
+      group.querySelector(".bg-upload-btn").addEventListener("click", () => {
+        $("bgFileInput")?.click();
+      });
+      const thumb = group.querySelector(".bg-thumb-preview");
+      const bgSrc = getCustomBackdropCanvas();
+      if (thumb && bgSrc) {
+        thumb.getContext("2d").drawImage(bgSrc, 0, 0, thumb.width, thumb.height);
       }
     } else if (ctrl.type === "toggle") {
       group.innerHTML = `
@@ -1369,6 +1643,7 @@ async function runCurrentImagePipeline() {
         lang: getLang(),
         reuseResultCanvas: state.resultCanvas,
         reuseMaskCanvas: state.maskCanvas,
+        bgCanvas: state.ppl?.slug === "matting" && state.params.bg_mode === "custom" ? getCustomBackdropCanvas() : null,
       }
     );
     if (token !== state.runToken) {
@@ -1391,6 +1666,8 @@ async function runCurrentImagePipeline() {
       out.depthWidth && out.depthHeight ? { w: out.depthWidth, h: out.depthHeight } : null;
     state.timings = out.timings || state.timings;
     state.lastTimeline = out.timeline || null;
+    state.skippedNodeIds = new Set(out.skippedNodes || []);
+    state.lastOutputMeta = out.outputMeta || null;
     state.lastRunMeta = {
       engineLabel: out.engineLabel,
       ep: out.ep,
@@ -1400,7 +1677,10 @@ async function runCurrentImagePipeline() {
       abiVersion: out.abiVersion,
     };
     state.activeNodeId = null;
-    for (const n of state.ppl.dag?.nodes || []) state.doneNodeIds.add(n.id);
+    const effNodes = getEffectiveDag(state.ppl)?.nodes || [];
+    for (const n of effNodes) {
+      if (!state.skippedNodeIds.has(n.id)) state.doneNodeIds.add(n.id);
+    }
 
     const totalMs = Object.values(state.timings).reduce((a, b) => a + Number(b || 0), 0);
     const cacheTag = out.cacheHit
@@ -1420,6 +1700,7 @@ async function runCurrentImagePipeline() {
     renderControls();
     drawAfterCanvas();
     syncDepthRefocusHintUi();
+    syncTelemetryPillUi();
     refreshInspector();
   } catch (err) {
     if (err?.code === "WORKER_RECYCLED" || token !== state.runToken) {
@@ -1731,13 +2012,301 @@ async function runCurrentVideoPipeline() {
 }
 
 /* ==========================================================
-   READ-ONLY PIPELINE INSPECTOR (DAG / TIMELINE / YAML / TIMING)
+   ROUTE TELEMETRY, YAML PLAYGROUND & EMBED MODE HELPERS
    ========================================================== */
+function syncTelemetryPillUi() {
+  const bar = $("telemetryPillBar");
+  if (!bar) return;
+  if (state.webcamActive || !state.ppl || state.ppl.category !== "image") {
+    bar.classList.add("hidden");
+    return;
+  }
+  const meta = state.lastOutputMeta || {};
+  const parts = [];
+  if (state.customYamlActive) {
+    parts.push(`<span class="tele-badge custom">${t("yamlCustomActive")}</span>`);
+  }
+  if (meta.route_branch) {
+    const branchLabel =
+      meta.route_branch === "night_boost"
+        ? t("routeBranchNight")
+        : meta.route_branch === "tone_stretch"
+        ? t("routeBranchTone")
+        : meta.route_branch === "film_grade"
+        ? t("routeBranchFilm")
+        : String(meta.route_branch);
+    parts.push(`<span class="tele-badge route">${t("routeTelemetryPrefix")}: <strong>${branchLabel}</strong></span>`);
+  }
+  if (meta.mean_luma !== undefined && meta.contrast !== undefined) {
+    parts.push(`<span class="tele-metric">luma ${Number(meta.mean_luma).toFixed(2)} · contrast ${Number(meta.contrast).toFixed(2)}</span>`);
+  }
+  if (state.skippedNodeIds && state.skippedNodeIds.size > 0) {
+    parts.push(`<span class="tele-metric dim">${t("routeSkippedCount", { count: state.skippedNodeIds.size })}</span>`);
+  }
+  if (meta.feedback_ticks !== undefined) {
+    parts.push(`<span class="tele-badge cyan">back_edges · ${meta.feedback_ticks} ticks</span>`);
+  }
+  if (parts.length > 0) {
+    bar.innerHTML = parts.join("");
+    bar.classList.remove("hidden");
+  } else {
+    bar.classList.add("hidden");
+  }
+}
+
+function getCurrentYamlText() {
+  if (state.customYamlActive && state.customYamlText) {
+    return state.customYamlText;
+  }
+  if (state.yamlEditMode && $("yamlEditor")?.value) {
+    return $("yamlEditor").value;
+  }
+  return $("yamlCode")?.textContent || "";
+}
+
+function syncYamlPlaygroundUi() {
+  const isImage = state.ppl?.category === "image";
+  const editing = Boolean(state.yamlEditMode && isImage);
+  const toggleBtn = $("toggleYamlEditBtn");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("hidden", !isImage);
+    toggleBtn.textContent = editing ? t("yamlViewBtn") : t("yamlEditBtn");
+    toggleBtn.classList.toggle("active", editing);
+  }
+  $("runCustomYamlBtn")?.classList.toggle("hidden", !editing);
+  $("shareCustomYamlBtn")?.classList.toggle("hidden", !editing && !state.customYamlActive);
+  $("toggleKernelCatalogBtn")?.classList.toggle("hidden", !editing);
+  $("resetCustomYamlBtn")?.classList.toggle("hidden", !state.customYamlActive && !editing);
+  $("yamlPlaygroundBar")?.classList.toggle("hidden", !editing);
+  $("yamlCustomBadge")?.classList.toggle("hidden", !state.customYamlActive);
+  $("yamlCode")?.classList.toggle("hidden", editing);
+  $("yamlEditor")?.classList.toggle("hidden", !editing);
+
+  const errEl = $("yamlErrorBanner");
+  if (errEl) {
+    if (state.yamlError) {
+      errEl.textContent = state.yamlError;
+      errEl.classList.remove("hidden");
+    } else {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+  }
+}
+
+function renderYamlPlaygroundPalettes() {
+  const presetsWrap = $("yamlPresetChips");
+  if (presetsWrap) {
+    const en = getLang() === "en";
+    presetsWrap.innerHTML = "";
+    for (const preset of PLAYGROUND_PRESETS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "yaml-preset-chip";
+      btn.textContent = en ? preset.labelEn : preset.labelZh;
+      btn.addEventListener("click", () => {
+        if ($("yamlEditor")) $("yamlEditor").value = preset.yaml;
+        state.customYamlText = preset.yaml;
+        state.yamlError = "";
+        syncYamlPlaygroundUi();
+        runCustomYamlPlayground(preset.yaml);
+      });
+      presetsWrap.appendChild(btn);
+    }
+  }
+
+  const catalogWrap = $("yamlKernelCatalog");
+  if (catalogWrap) {
+    const en = getLang() === "en";
+    catalogWrap.innerHTML = "";
+    for (const k of PLAYGROUND_KERNEL_CATALOG) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "yaml-kernel-chip";
+      btn.innerHTML = `<strong>${k.name}</strong><span>${en ? k.descEn : k.descZh}</span>`;
+      btn.addEventListener("click", () => {
+        const ed = $("yamlEditor");
+        if (!ed) return;
+        const pos = ed.selectionStart ?? ed.value.length;
+        const before = ed.value.slice(0, pos);
+        const after = ed.value.slice(ed.selectionEnd ?? pos);
+        const sep = before.length && !before.endsWith("\n") ? "\n" : "";
+        ed.value = before + sep + k.snippet + "\n" + after;
+        ed.focus();
+        state.customYamlText = ed.value;
+        showToast(t("toastKernelInserted", { name: k.name }));
+      });
+      catalogWrap.appendChild(btn);
+    }
+  }
+}
+
+async function runCustomYamlPlayground(yamlOverride = null) {
+  if (!state.sourceCanvas || !state.ppl || state.ppl.category !== "image") return;
+  const yaml = String(yamlOverride ?? $("yamlEditor")?.value ?? "").trim();
+  if (!yaml) return;
+
+  const token = ++state.runToken;
+  state.running = true;
+  state.yamlError = "";
+  state.customYamlText = yaml;
+  state.customYamlActive = true;
+  state.customYamlDag = buildDagFromYaml(yaml);
+  syncYamlPlaygroundUi();
+
+  const banner = $("progressBanner");
+  banner.classList.remove("hidden");
+  $("progressText").textContent = t("progressDefault", { name: "Custom YAML" });
+
+  try {
+    const out = await runCustomYamlGraph(
+      yaml,
+      state.sourceCanvas,
+      (evt) => {
+        if (token !== state.runToken) return;
+        if (evt.stage) $("progressText").textContent = evt.stage;
+      },
+      {
+        lang: getLang(),
+        reuseResultCanvas: state.resultCanvas,
+      }
+    );
+    if (token !== state.runToken) return;
+
+    state.resultCanvas = out.resultCanvas;
+    if (state.maskCanvas) {
+      releaseCanvas(state.maskCanvas);
+      state.maskCanvas = null;
+    }
+    state.timings = out.timings || {};
+    state.lastTimeline = out.timeline || null;
+    state.skippedNodeIds = new Set(out.skippedNodes || []);
+    state.lastOutputMeta = out.outputMeta || null;
+    state.lastRunMeta = {
+      engineLabel: out.engineLabel,
+      ep: out.ep,
+      backend: out.backend,
+      steps: out.steps,
+      cacheHit: false,
+      abiVersion: out.abiVersion,
+    };
+    state.doneNodeIds = new Set();
+    for (const n of state.customYamlDag?.nodes || []) {
+      if (!state.skippedNodeIds.has(n.id)) state.doneNodeIds.add(n.id);
+    }
+    const totalMs = Object.values(state.timings).reduce((a, b) => a + Number(b || 0), 0);
+    $("afterTag").textContent = `Custom YAML · ${totalMs.toFixed(1)} ms`;
+
+    drawAfterCanvas();
+    syncTelemetryPillUi();
+    refreshInspector();
+    showToast(t("toastYamlRunOk", { ms: totalMs.toFixed(1) }));
+  } catch (err) {
+    if (token !== state.runToken) return;
+    state.yamlError = err?.message || String(err);
+    syncYamlPlaygroundUi();
+    showToast(t("toastRunErr", { msg: state.yamlError }));
+  } finally {
+    if (token === state.runToken) {
+      state.running = false;
+      banner.classList.add("hidden");
+      syncSidebarCtaUi();
+    }
+  }
+}
+
+async function maybeHydrateCustomYamlFromHash() {
+  const rawHash = window.location.hash || "";
+  if (!rawHash.includes("yaml=")) return false;
+  const params = new URLSearchParams(rawHash.replace(/^#/, ""));
+  const token = params.get("yaml");
+  if (!token) return false;
+  const decoded = await decodeYamlFromHash(token);
+  if (!decoded || !state.ppl || state.ppl.category !== "image") return false;
+
+  state.yamlEditMode = true;
+  state.customYamlActive = true;
+  state.customYamlText = decoded;
+  state.customYamlDag = buildDagFromYaml(decoded);
+  if ($("yamlEditor")) $("yamlEditor").value = decoded;
+  state.inspectorCollapsed = false;
+  state.inspectorTab = "yaml";
+  document.querySelectorAll(".insp-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === "yaml"));
+  $("tabDag").classList.add("hidden");
+  $("tabTimeline").classList.add("hidden");
+  $("tabYaml").classList.remove("hidden");
+  $("tabTiming").classList.add("hidden");
+  syncInspectorCollapsedUi();
+  syncYamlPlaygroundUi();
+  showToast(t("toastYamlLoadedFromUrl"));
+  await runCustomYamlPlayground(decoded);
+  return true;
+}
+
+function applyEmbedModeFromQuery() {
+  const qs = new URLSearchParams(window.location.search);
+  const isEmbed = qs.get("embed") === "1" || qs.get("embed") === "true";
+  const noControls = qs.get("controls") === "0" || qs.get("controls") === "false";
+  state.embedMode = isEmbed;
+  state.embedNoControls = isEmbed && noControls;
+  document.body.classList.toggle("embed-mode", state.embedMode);
+  document.body.classList.toggle("embed-no-controls", state.embedNoControls);
+
+  const openFull = $("embedOpenFullBtn");
+  if (openFull) {
+    openFull.classList.toggle("hidden", !state.embedMode);
+    if (state.embedMode) {
+      const fullUrl = new URL(window.location.href);
+      fullUrl.searchParams.delete("embed");
+      fullUrl.searchParams.delete("controls");
+      openFull.href = fullUrl.toString();
+    }
+  }
+}
+
+/* ==========================================================
+   PIPELINE INSPECTOR (DAG / TIMELINE / YAML PLAYGROUND / TIMING)
+   ========================================================== */
+function getEffectiveDag(ppl) {
+  if (state.customYamlActive && state.customYamlDag) {
+    return state.customYamlDag;
+  }
+  if (!ppl?.dag) return null;
+  if (ppl.slug === "matting" && state.params?.bg_mode === "custom") {
+    const nodes = ppl.dag.nodes.map((n) =>
+      n.id === "compose"
+        ? { ...n, title: "双图背景融合", titleEn: "Bg Image Fusion", kernel: "StudioBgImageCompose" }
+        : n
+    );
+    nodes.push({
+      id: "bg_in",
+      title: "自定义背景图",
+      titleEn: "Custom Backdrop",
+      kernel: "bg_rgba",
+      kind: "io",
+      x: 548,
+      y: 118,
+    });
+    const edges = [
+      ...ppl.dag.edges,
+      { from: "bg_in", to: "compose", port: "bg_rgba" },
+    ];
+    return { ...ppl.dag, nodes, edges };
+  }
+  return ppl.dag;
+}
+
 function renderDagInspector() {
-  if (!state.ppl?.dag) return;
-  renderDagSvg($("dagSvgContainer"), state.ppl.dag, {
+  const dag = getEffectiveDag(state.ppl);
+  if (!dag) return;
+  const doneIds = new Set(state.doneNodeIds);
+  if (state.ppl?.slug === "matting" && state.params?.bg_mode === "custom" && doneIds.has("compose")) {
+    doneIds.add("bg_in");
+  }
+  renderDagSvg($("dagSvgContainer"), dag, {
     activeNodeId: state.activeNodeId,
-    doneIds: state.doneNodeIds,
+    doneIds,
+    skippedIds: state.skippedNodeIds,
     timings: state.timings,
     lang: getLang(),
     cacheHit: Boolean(state.lastRunMeta?.cacheHit),
@@ -1770,7 +2339,50 @@ function refreshInspectorYamlAndCli() {
   const w = state.sourceCanvas?.width || 900;
   const h = state.sourceCanvas?.height || 600;
   $("yamlSummaryText").textContent = pick(state.ppl.dag, "summary") || state.ppl.yamlPath;
-  $("yamlCode").textContent = hydrateYaml(state.ppl, state.params, { width: w, height: h });
+  let yamlText = hydrateYaml(state.ppl, state.params, { width: w, height: h });
+  if (state.ppl.slug === "matting" && state.params?.bg_mode === "custom") {
+    const modelSpec = AI_MODELS[state.params?.model || state.ppl.defaults?.model];
+    yamlText = [
+      `# LMFlow Studio — Dual-Image Matting Fusion (/studio/matting)`,
+      `# Model: ${state.params?.model || "modnet_q8"}`,
+      `stats: full`,
+      `executors:`,
+      `  - { name: web, type: DelegatingExecutor }`,
+      `input_ports: [rgba, matte, bg_rgba]`,
+      `output_ports: [out, refined_alpha]`,
+      `nodes:`,
+      `  - name: upsample`,
+      `    kernel: StudioMatteUpsample`,
+      `    executor: web`,
+      `    input_ports: [matte, rgba]`,
+      `    output_ports: [soft_alpha]`,
+      `    options:`,
+      `      auto_normalize: ${Boolean(modelSpec?.autoNormalize)}`,
+      `  - name: refine`,
+      `    kernel: StudioGuidedRefine`,
+      `    executor: web`,
+      `    input_ports: [rgba, soft_alpha]`,
+      `    output_ports: [refined_alpha]`,
+      `    options:`,
+      `      radius: ${state.params?.refine_radius ?? 4}`,
+      `      eps: 0.001`,
+      `      feather: ${state.params?.feather ?? 1}`,
+      `  - name: compose`,
+      `    kernel: StudioBgImageCompose`,
+      `    executor: web`,
+      `    input_ports: [rgba, refined_alpha, bg_rgba]`,
+      `    output_ports: [out]`,
+      `    options:`,
+      `      blur_radius: ${Math.round(Number(state.params?.bg_blur ?? 0))}`,
+      `      decontaminate: true`,
+    ].join("\n");
+  }
+  const displayYaml = state.customYamlActive && state.customYamlText ? state.customYamlText : yamlText;
+  $("yamlCode").textContent = displayYaml;
+  if ($("yamlEditor") && !state.yamlEditMode) {
+    $("yamlEditor").value = displayYaml;
+  }
+  syncYamlPlaygroundUi();
 
   const overrides = Object.entries(state.params)
     .slice(0, 4)
@@ -1806,7 +2418,7 @@ function renderTimingInspector() {
 
   const list = $("timingList");
   list.innerHTML = "";
-  const nodes = (state.ppl?.dag?.nodes || []).filter((n) => n.kind !== "io");
+  const nodes = (getEffectiveDag(state.ppl)?.nodes || []).filter((n) => n.kind !== "io");
   for (const n of nodes) {
     const ms = state.timings[n.id];
     const card = document.createElement("div");
@@ -1859,6 +2471,8 @@ function refreshAllLocalizedUi() {
     renderControls();
     syncWebcamUi();
     syncSidebarCtaUi();
+    renderYamlPlaygroundPalettes();
+    syncTelemetryPillUi();
     syncInspectorCollapsedUi();
     refreshInspector();
   }
@@ -1934,6 +2548,7 @@ function wireEvents() {
     syncWebcamUi();
     if (state.webcamPaused) showToast(t("webcamFrozen"));
   });
+  $("webcamRecordBtn")?.addEventListener("click", () => toggleWebcamRecording());
   $("webcamFlipBtn")?.addEventListener("click", async () => {
     if (!state.webcamActive) return;
     try {
@@ -1947,6 +2562,58 @@ function wireEvents() {
   $("fileInput").addEventListener("change", (e) => {
     if (e.target.files?.[0]) loadUserImageFile(e.target.files[0]);
     e.target.value = "";
+  });
+  $("bgFileInput")?.addEventListener("change", (e) => {
+    if (e.target.files?.[0]) loadCustomBackdropFile(e.target.files[0]);
+    e.target.value = "";
+  });
+
+  // Clipboard paste button + global Ctrl+V / Cmd+V listener
+  $("pasteTriggerBtn")?.addEventListener("click", async () => {
+    if (!state.ppl || state.ppl.category !== "image") return;
+    if (navigator.clipboard && typeof navigator.clipboard.read === "function") {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((tp) => tp.startsWith("image/"));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const file = new File([blob], "clipboard-image.png", { type: imgType });
+            loadUserImageFile(file);
+            showToast(t("toastPastedImage"));
+            return;
+          }
+        }
+        showToast(t("toastPasteNoImage"));
+        return;
+      } catch {
+        // Fall through to keyboard shortcut hint
+      }
+    }
+    showToast(t("toastPasteHint"));
+  });
+  document.addEventListener("paste", (e) => {
+    if (!state.activeSlug || !state.ppl || state.ppl.category !== "image") return;
+    const active = document.activeElement;
+    if (
+      active &&
+      (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)
+    ) {
+      return;
+    }
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          loadUserImageFile(file);
+          showToast(t("toastPastedImage"));
+          return;
+        }
+      }
+    }
   });
 
   const stage = $("canvasStage");
@@ -2039,33 +2706,163 @@ function wireEvents() {
     runCurrentImagePipeline();
   });
 
-  const exportCurrentImagePng = () => {
-    const target = state.viewMode === "alpha" && state.maskCanvas ? state.maskCanvas : state.resultCanvas;
+  const getActiveExportTarget = () =>
+    state.viewMode === "alpha" && state.maskCanvas ? state.maskCanvas : state.resultCanvas;
+
+  const getExportOptions = () => {
+    const target = getActiveExportTarget();
+    const pplName = state.ppl ? pick(state.ppl, "shortName") || pick(state.ppl, "name") : "Studio";
+    return {
+      beforeCanvas: state.sourceCanvas,
+      afterCanvas: target,
+      layout: state.exportLayout,
+      format: state.exportFormat,
+      quality: state.exportQuality / 100,
+      splitRatio: state.splitRatio,
+      watermark: state.exportWatermark,
+      watermarkText: `LMFlow-AI · ${pplName}`,
+      beforeLabel: t("exportBeforeTag"),
+      afterLabel: state.viewMode === "alpha" && state.maskCanvas ? (pick(state.ppl, "maskViewLabel") || t("viewAlpha")) : pplName,
+    };
+  };
+
+  const syncExportModalControls = () => {
+    document.querySelectorAll("#exportLayoutChips .chip-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.exportLayout === state.exportLayout);
+    });
+    document.querySelectorAll("#exportFormatChips .chip-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.exportFormat === state.exportFormat);
+    });
+    const fmt = EXPORT_FORMATS[state.exportFormat] || EXPORT_FORMATS.png;
+    $("exportQualityGroup")?.classList.toggle("hidden", fmt.lossless);
+    if ($("exportQualityRange")) $("exportQualityRange").value = String(state.exportQuality);
+    if ($("exportQualityVal")) $("exportQualityVal").textContent = `${state.exportQuality}%`;
+    if ($("exportWatermarkToggle")) $("exportWatermarkToggle").checked = Boolean(state.exportWatermark);
+  };
+
+  const refreshExportPreview = async () => {
+    const modal = $("exportModal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    const opts = getExportOptions();
+    if (!opts.afterCanvas) return;
+    const tok = ++state.exportPreviewToken;
+    const fmt = EXPORT_FORMATS[opts.format] || EXPORT_FORMATS.png;
+    const previewSrc = buildExportCanvas({ ...opts, opaqueBackground: !fmt.supportsAlpha ? "#0d1119" : null });
+    if (!previewSrc) return;
+    const pCanvas = $("exportPreviewCanvas");
+    const maxW = 720;
+    const maxH = 380;
+    const scale = Math.min(1, maxW / previewSrc.width, maxH / previewSrc.height);
+    pCanvas.width = Math.max(1, Math.round(previewSrc.width * scale));
+    pCanvas.height = Math.max(1, Math.round(previewSrc.height * scale));
+    pCanvas.getContext("2d").drawImage(previewSrc, 0, 0, pCanvas.width, pCanvas.height);
+    $("exportDimMeta").textContent = `${previewSrc.width} × ${previewSrc.height} · ${fmt.label}`;
+    $("exportSizeMeta").textContent = "…";
+    releaseCanvas(previewSrc);
+    try {
+      const encoded = await encodeExportCanvas(opts);
+      if (tok !== state.exportPreviewToken) return;
+      state.exportLastBlob = encoded.blob;
+      $("exportSizeMeta").textContent = formatByteSize(encoded.blob.size);
+    } catch {
+      if (tok === state.exportPreviewToken) {
+        $("exportSizeMeta").textContent = "--";
+      }
+    }
+  };
+
+  const openExportModal = () => {
+    const target = getActiveExportTarget();
     if (!target || !state.ppl) {
       showToast(t("toastNoResult"));
       return;
     }
-    const isMask = state.viewMode === "alpha" && state.maskCanvas;
-    const suffix = isMask ? (state.ppl.slug === "depth-bokeh" ? "-depth" : "-alpha") : "";
-    const filename = `lmflow-${state.ppl.slug}${suffix}.png`;
-    if (typeof target.toBlob === "function") {
-      target.toBlob((blob) => {
-        if (!blob) return;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
-      }, "image/png");
-    } else {
-      const a = document.createElement("a");
-      a.href = target.toDataURL("image/png");
-      a.download = filename;
-      a.click();
-    }
-    showToast(t("toastExported", { name: filename }));
+    state.exportLastBlob = null;
+    syncExportModalControls();
+    $("exportModal").classList.remove("hidden");
+    refreshExportPreview();
   };
+
+  const closeExportModal = () => {
+    $("exportModal")?.classList.add("hidden");
+    state.exportPreviewToken += 1;
+    state.exportLastBlob = null;
+    const pCanvas = $("exportPreviewCanvas");
+    if (pCanvas) releaseCanvas(pCanvas);
+  };
+
+  const copyCurrentResultImage = async (canvasOverride = null) => {
+    const target = canvasOverride || getActiveExportTarget();
+    if (!target) {
+      showToast(t("toastNoResult"));
+      return;
+    }
+    try {
+      const bytes = await copyCanvasToClipboard(target);
+      showToast(t("toastCopiedImage", { size: formatByteSize(bytes) }));
+    } catch {
+      showToast(t("toastCopyImageUnsupported"));
+    }
+  };
+
+  $("copyImageBtn")?.addEventListener("click", () => copyCurrentResultImage());
+  $("closeExportModalBtn")?.addEventListener("click", closeExportModal);
+  $("exportModal")?.addEventListener("click", (e) => {
+    if (e.target === $("exportModal")) closeExportModal();
+  });
+  $("exportLayoutChips")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-export-layout]");
+    if (!btn) return;
+    state.exportLayout = btn.dataset.exportLayout;
+    syncExportModalControls();
+    refreshExportPreview();
+  });
+  $("exportFormatChips")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-export-format]");
+    if (!btn) return;
+    state.exportFormat = btn.dataset.exportFormat;
+    syncExportModalControls();
+    refreshExportPreview();
+  });
+  $("exportQualityRange")?.addEventListener("input", (e) => {
+    state.exportQuality = Number(e.target.value);
+    $("exportQualityVal").textContent = `${state.exportQuality}%`;
+  });
+  $("exportQualityRange")?.addEventListener("change", () => refreshExportPreview());
+  $("exportWatermarkToggle")?.addEventListener("change", (e) => {
+    state.exportWatermark = Boolean(e.target.checked);
+    refreshExportPreview();
+  });
+  $("exportDownloadBtn")?.addEventListener("click", async () => {
+    if (!state.ppl) return;
+    try {
+      const opts = getExportOptions();
+      const fmt = EXPORT_FORMATS[opts.format] || EXPORT_FORMATS.png;
+      const blob = state.exportLastBlob || (await encodeExportCanvas(opts)).blob;
+      const isMask = state.viewMode === "alpha" && state.maskCanvas;
+      const layoutSuffix = opts.layout !== "result" ? `-${opts.layout}` : "";
+      const maskSuffix = isMask ? (state.ppl.slug === "depth-bokeh" ? "-depth" : "-alpha") : "";
+      const filename = `lmflow-${state.ppl.slug}${maskSuffix}${layoutSuffix}.${fmt.ext}`;
+      triggerBlobDownload(blob, filename);
+      showToast(t("toastExported", { name: filename }));
+      closeExportModal();
+    } catch (err) {
+      showToast(err?.message || t("toastNoResult"));
+    }
+  });
+  $("exportCopyBtn")?.addEventListener("click", async () => {
+    const opts = getExportOptions();
+    const tmp = buildExportCanvas({ ...opts, opaqueBackground: null });
+    if (!tmp) {
+      showToast(t("toastNoResult"));
+      return;
+    }
+    try {
+      await copyCurrentResultImage(tmp);
+    } finally {
+      releaseCanvas(tmp);
+    }
+  });
 
   $("generateBtn").addEventListener("click", () => {
     if (!state.ppl) return;
@@ -2075,7 +2872,7 @@ function wireEvents() {
       return;
     }
     if (action === "image-export") {
-      exportCurrentImagePng();
+      openExportModal();
       return;
     }
     if (action === "image-run") {
@@ -2096,7 +2893,7 @@ function wireEvents() {
       showToast(t("toastStartVideoDownload"));
       return;
     }
-    exportCurrentImagePng();
+    openExportModal();
   });
 
   // Video local preview, remote job control & CLI copy
@@ -2179,7 +2976,116 @@ function wireEvents() {
     syncInspectorCollapsedUi();
   });
   $("copyYamlBtn").addEventListener("click", () => {
-    copyText($("yamlCode").textContent, t("toastCopyYaml"));
+    copyText(getCurrentYamlText(), t("toastCopyYaml"));
+  });
+
+  // Interactive YAML Playground wiring
+  renderYamlPlaygroundPalettes();
+  $("toggleYamlEditBtn")?.addEventListener("click", () => {
+    if (!state.ppl || state.ppl.category !== "image") return;
+    state.yamlEditMode = !state.yamlEditMode;
+    if (state.yamlEditMode && $("yamlEditor")) {
+      $("yamlEditor").value = state.customYamlActive && state.customYamlText ? state.customYamlText : $("yamlCode").textContent;
+      setTimeout(() => $("yamlEditor")?.focus(), 20);
+    }
+    syncYamlPlaygroundUi();
+  });
+  $("runCustomYamlBtn")?.addEventListener("click", () => runCustomYamlPlayground());
+  $("yamlEditor")?.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      runCustomYamlPlayground();
+    }
+  });
+  $("toggleKernelCatalogBtn")?.addEventListener("click", () => {
+    $("yamlKernelCatalog")?.classList.toggle("hidden");
+  });
+  $("resetCustomYamlBtn")?.addEventListener("click", () => {
+    state.customYamlActive = false;
+    state.customYamlText = "";
+    state.customYamlDag = null;
+    state.yamlError = "";
+    state.yamlEditMode = false;
+    if (window.location.hash.includes("yaml=")) {
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+    }
+    refreshInspector();
+    if (state.ppl?.category === "image") runCurrentImagePipeline();
+  });
+  $("shareCustomYamlBtn")?.addEventListener("click", async () => {
+    if (!state.ppl) return;
+    const yaml = getCurrentYamlText().trim();
+    if (!yaml) return;
+    const encoded = await encodeYamlForHash(yaml);
+    const url = new URL(getPipelineHref(state.ppl.slug), window.location.origin);
+    if (state.sampleId) url.searchParams.set("sample", state.sampleId);
+    url.hash = "yaml=" + encoded;
+    await copyText(url.toString(), t("toastYamlShareCopied"));
+  });
+
+  // Embed iframe & CLI snippet modal wiring
+  const refreshEmbedModalContent = () => {
+    if (!state.ppl) return;
+    const basePageUrl = buildShareUrl(state.ppl.slug, state.params, state.ppl.defaults);
+    const iframeSnippet = buildIframeSnippet(basePageUrl, {
+      height: state.embedHeight,
+      hideControls: state.embedHideControls,
+      sample: state.sampleId || "",
+    });
+    if ($("embedIframeCode")) $("embedIframeCode").textContent = iframeSnippet;
+    const previewU = new URL(basePageUrl);
+    previewU.searchParams.set("embed", "1");
+    if (state.embedHideControls) previewU.searchParams.set("controls", "0");
+    if (state.sampleId) previewU.searchParams.set("sample", state.sampleId);
+    if ($("embedPreviewLink")) $("embedPreviewLink").href = previewU.toString();
+
+    const cliSnippet = buildCliRunSnippet(state.ppl.slug, getCurrentYamlText(), state.ppl.category);
+    if ($("embedCliCode")) $("embedCliCode").textContent = cliSnippet;
+
+    document.querySelectorAll("#embedModal .embed-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.embedTab === state.embedTab);
+    });
+    $("embedPanelIframe")?.classList.toggle("hidden", state.embedTab !== "iframe");
+    $("embedPanelCli")?.classList.toggle("hidden", state.embedTab !== "cli");
+    document.querySelectorAll("#embedHeightChips [data-embed-h]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.embedH) === state.embedHeight);
+    });
+    if ($("embedHideControlsToggle")) $("embedHideControlsToggle").checked = state.embedHideControls;
+  };
+  const openEmbedModal = () => {
+    if (!state.ppl) return;
+    refreshEmbedModalContent();
+    $("embedModal")?.classList.remove("hidden");
+  };
+  const closeEmbedModal = () => {
+    $("embedModal")?.classList.add("hidden");
+  };
+  $("openEmbedModalBtn")?.addEventListener("click", openEmbedModal);
+  $("closeEmbedModalBtn")?.addEventListener("click", closeEmbedModal);
+  $("embedModal")?.addEventListener("click", (e) => {
+    if (e.target === $("embedModal")) closeEmbedModal();
+  });
+  document.querySelectorAll("#embedModal .embed-tab").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.embedTab = b.dataset.embedTab;
+      refreshEmbedModalContent();
+    });
+  });
+  $("embedHeightChips")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-embed-h]");
+    if (!btn) return;
+    state.embedHeight = Number(btn.dataset.embedH);
+    refreshEmbedModalContent();
+  });
+  $("embedHideControlsToggle")?.addEventListener("change", (e) => {
+    state.embedHideControls = Boolean(e.target.checked);
+    refreshEmbedModalContent();
+  });
+  $("copyEmbedIframeBtn")?.addEventListener("click", () => {
+    copyText($("embedIframeCode").textContent, t("toastCopiedEmbed"));
+  });
+  $("copyEmbedCliBtn")?.addEventListener("click", () => {
+    copyText($("embedCliCode").textContent, t("toastCopyCli"));
   });
   $("copyCliBtn").addEventListener("click", () => {
     copyText($("inspectorCliCode").textContent.replace(/^\$\s*/, ""), t("toastCopyCli"));
@@ -2252,6 +3158,7 @@ function wireEvents() {
 $("galleryBrandLink").href = getBasePath();
 $("backToGalleryBtn").href = getBasePath();
 applyStaticI18n();
+applyEmbedModeFromQuery();
 wireEvents();
 syncRouteView(detectRouteSlug());
 
@@ -2266,8 +3173,14 @@ bootstrapRemoteEngineFromHash().then((res) => {
 
 // Initialize LMFlow engine in background worker immediately
 initStudioEngine()
-  .then(() => {
+  .then(async () => {
     updateRuntimeBadgeUi();
+    const hydratedCustom = await maybeHydrateCustomYamlFromHash();
+    if (hydratedCustom) return;
+    if (state.ppl && state.ppl.category === "image" && (window.location.hash || "").includes("yaml=")) {
+      runCurrentImagePipeline();
+      return;
+    }
     if (state.ppl && isAiPpl(state.ppl)) {
       renderControls();
       const modelId = getSelectedModelId(state.ppl, state.params);

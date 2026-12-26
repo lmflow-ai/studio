@@ -1,6 +1,6 @@
 {
   "slug": "video-silhouette",
-  "order": 8,
+  "order": 10,
   "name": "视频发丝剪影 PPL",
   "nameEn": "Video Silhouette PPL",
   "shortName": "视频发丝剪影",
@@ -212,5 +212,9 @@
         "port": "out_bytes"
       }
     ]
+  },
+  "author": {
+    "name": "LMFlow-AI",
+    "github": "lmflow-ai"
   }
 }

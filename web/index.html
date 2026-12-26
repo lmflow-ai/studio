@@ -112,6 +112,10 @@
 
         <div class="topbar-right">
           <button class="lang-toggle-btn" id="pplLangBtn" type="button" title="Switch language">EN</button>
+          <button class="btn-embed-top" id="openEmbedModalBtn" type="button" data-i18n-title="embedBtnTitle" title="嵌入网页 / 复制 CLI 命令">
+            <span class="embed-label-full" data-i18n="embedBtn">嵌入 / CLI</span>
+            <span class="embed-label-short">&lt;/&gt;</span>
+          </button>
           <button class="btn-share-top" id="copyCleanShareBtn" type="button">
             <span class="share-label-full" data-i18n="shareCleanBtn">复制直达链接</span>
             <span class="share-label-short" data-i18n="shareCleanShort">链接</span>
@@ -142,11 +146,16 @@
                   <span id="webcamBtnLabel" data-i18n="webcamBtn">实时摄像头</span>
                 </button>
 
+                <button class="btn-paste-inline" id="pasteTriggerBtn" type="button" data-i18n-title="pasteBtnTitle" title="粘贴剪贴板图片 (Ctrl+V)">
+                  <span class="paste-label-full" data-i18n="pasteBtn">粘贴图片</span>
+                  <span class="paste-label-short" data-i18n="pasteShort">粘贴</span>
+                </button>
                 <button class="btn-upload-inline" id="uploadTriggerBtn" type="button">
                   <span class="upload-label-full">+ <span data-i18n="uploadBtn">上传图片</span></span>
                   <span class="upload-label-short">+ <span data-i18n="uploadShort">上传</span></span>
                 </button>
                 <input id="fileInput" type="file" accept="image/*" hidden />
+                <input id="bgFileInput" type="file" accept="image/*" hidden />
 
                 <div class="view-segmented" id="viewSegmented" role="tablist">
                   <button class="seg-btn active" data-view="compare" type="button" data-i18n="viewCompare">对比</button>
@@ -182,6 +191,10 @@
                   <span class="webcam-stat dim" id="webcamDropStat">0 dropped</span>
                 </div>
                 <div class="webcam-hud-actions">
+                  <button class="btn-hud btn-hud-rec" id="webcamRecordBtn" type="button">
+                    <span class="rec-dot" aria-hidden="true"></span>
+                    <span id="webcamRecordText" data-i18n="webcamRecStart">录制视频</span>
+                  </button>
                   <button class="btn-hud" id="webcamPauseBtn" type="button" data-i18n="webcamPauseBtn">定格画面</button>
                   <button class="btn-hud" id="webcamFlipBtn" type="button" data-i18n="webcamFlipBtn">切换镜头</button>
                   <button class="btn-hud danger" id="webcamStopBtn" type="button" data-i18n="webcamStopBtn">关闭摄像头</button>
@@ -192,6 +205,9 @@
               <div class="depth-refocus-hint hidden" id="depthRefocusHint" data-i18n="depthRefocusHint">
                 点击画面任意位置即可实时重新对焦
               </div>
+
+              <!-- ROUTE TELEMETRY / CUSTOM YAML BANNER -->
+              <div class="telemetry-pill-bar hidden" id="telemetryPillBar"></div>
 
               <div class="model-prompt-overlay hidden" id="modelPromptOverlay">
                 <div class="model-prompt-card">
@@ -305,8 +321,9 @@
           <div class="controls-scroll" id="controlsContainer"></div>
 
           <div class="sidebar-footer">
-            <button class="btn-primary-cta" id="generateBtn" type="button" data-i18n="ctaExportPng">导出 PNG</button>
+            <button class="btn-primary-cta" id="generateBtn" type="button" data-i18n="ctaExportOpen">导出 / 拼图</button>
             <div class="sidebar-sub-actions">
+              <button class="btn-secondary" id="copyImageBtn" type="button" data-i18n="copyResultImgBtn">复制结果</button>
               <button class="btn-secondary hidden" id="exportBtn" type="button" data-i18n="ctaVideoDownload">下载成品视频</button>
               <button class="btn-secondary btn-cyan-text" id="copyParamShareBtn" type="button" data-i18n="shareParamBtn">分享当前参数</button>
             </div>
@@ -355,10 +372,29 @@
 
           <div class="insp-panel hidden" id="tabYaml">
             <div class="yaml-toolbar">
-              <span id="yamlSummaryText" class="mono-dim"></span>
-              <button class="btn-ghost btn-xs" id="copyYamlBtn" type="button" data-i18n="copyYamlBtn">复制 YAML</button>
+              <div class="yaml-toolbar-left">
+                <span id="yamlSummaryText" class="mono-dim"></span>
+                <span id="yamlCustomBadge" class="yaml-custom-badge hidden" data-i18n="yamlCustomActive">Playground 自定义模式</span>
+              </div>
+              <div class="yaml-toolbar-actions">
+                <button class="btn-ghost btn-xs" id="toggleYamlEditBtn" type="button" data-i18n="yamlEditBtn">编辑运行 (Playground)</button>
+                <button class="btn-primary-xs hidden" id="runCustomYamlBtn" type="button" data-i18n="yamlRunBtn">▶ 运行 YAML</button>
+                <button class="btn-ghost btn-xs hidden" id="shareCustomYamlBtn" type="button" data-i18n="yamlShareBtn">分享 YAML 链接</button>
+                <button class="btn-ghost btn-xs hidden" id="toggleKernelCatalogBtn" type="button" data-i18n="yamlInsertKernelBtn">+ 插入算子</button>
+                <button class="btn-ghost btn-xs hidden" id="resetCustomYamlBtn" type="button" data-i18n="yamlResetBtn">重置预设</button>
+                <button class="btn-ghost btn-xs" id="copyYamlBtn" type="button" data-i18n="copyYamlBtn">复制 YAML</button>
+              </div>
             </div>
+            <div id="yamlPlaygroundBar" class="yaml-playground-bar hidden">
+              <div class="yaml-preset-row">
+                <span class="mono-dim" data-i18n="yamlPresetLabel">混搭模板:</span>
+                <div id="yamlPresetChips" class="yaml-preset-chips"></div>
+              </div>
+              <div id="yamlKernelCatalog" class="yaml-kernel-catalog hidden"></div>
+            </div>
+            <div id="yamlErrorBanner" class="yaml-error-banner hidden"></div>
             <pre id="yamlCode" class="yaml-code"></pre>
+            <textarea id="yamlEditor" class="yaml-editor hidden" spellcheck="false" autocomplete="off" aria-label="LMFlow Graph YAML Editor"></textarea>
           </div>
 
           <div class="insp-panel hidden" id="tabTiming">
@@ -443,6 +479,115 @@
         </div>
       </div>
     </div>
+
+    <!-- MULTI-FORMAT EXPORT & BEFORE/AFTER COLLAGE MODAL -->
+    <div id="exportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+      <div class="modal-card modal-export">
+        <div class="modal-head">
+          <h3 id="exportModalTitle" data-i18n="exportModalTitle">导出图像与对比拼图</h3>
+          <button class="btn-ghost btn-xs" id="closeExportModalBtn" type="button">×</button>
+        </div>
+        <div class="modal-body export-modal-body">
+          <div class="export-preview-stage">
+            <canvas id="exportPreviewCanvas"></canvas>
+            <div class="export-meta-bar">
+              <span id="exportDimMeta" class="mono-dim">-- × --</span>
+              <span id="exportSizeMeta" class="export-size-pill">--</span>
+            </div>
+          </div>
+          <div class="export-options-col">
+            <div class="ctrl-group">
+              <div class="ctrl-label-row"><span data-i18n="exportLayoutLabel">导出构图</span></div>
+              <div class="chip-grid" id="exportLayoutChips">
+                <button class="chip-btn active" type="button" data-export-layout="result" data-i18n="exportLayoutResult">单张结果</button>
+                <button class="chip-btn" type="button" data-export-layout="side-by-side" data-i18n="exportLayoutSide">左右对比拼图</button>
+                <button class="chip-btn" type="button" data-export-layout="top-bottom" data-i18n="exportLayoutTopBottom">上下对比拼图</button>
+                <button class="chip-btn" type="button" data-export-layout="split" data-i18n="exportLayoutSplit">分屏定格图</button>
+              </div>
+            </div>
+            <div class="ctrl-group">
+              <div class="ctrl-label-row"><span data-i18n="exportFormatLabel">文件格式</span></div>
+              <div class="chip-grid chip-grid-3" id="exportFormatChips">
+                <button class="chip-btn active" type="button" data-export-format="png">PNG</button>
+                <button class="chip-btn" type="button" data-export-format="webp">WebP</button>
+                <button class="chip-btn" type="button" data-export-format="jpeg">JPEG</button>
+              </div>
+            </div>
+            <div class="ctrl-group hidden" id="exportQualityGroup">
+              <div class="ctrl-label-row">
+                <span data-i18n="exportQualityLabel">编码质量</span>
+                <span id="exportQualityVal" class="ctrl-val">92%</span>
+              </div>
+              <input class="ctrl-range" id="exportQualityRange" type="range" min="50" max="100" step="2" value="92" />
+            </div>
+            <div class="ctrl-group">
+              <label class="toggle-row">
+                <div class="toggle-meta">
+                  <strong data-i18n="exportWatermarkLabel">附加 LMFlow-AI 角标</strong>
+                  <span data-i18n="exportWatermarkHint">适合在社交媒体或 README 分享对比成果</span>
+                </div>
+                <input type="checkbox" id="exportWatermarkToggle" />
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot export-modal-foot">
+          <button class="btn-outline-sm" id="exportCopyBtn" type="button" data-i18n="exportCopyBtn">复制图片到剪贴板</button>
+          <button class="btn-primary-sm" id="exportDownloadBtn" type="button" data-i18n="exportDownloadBtn">下载文件</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- EMBED IFRAME & CLI RUN SNIPPET MODAL -->
+    <div id="embedModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="embedModalTitle">
+      <div class="modal-card modal-embed">
+        <div class="modal-head">
+          <h3 id="embedModalTitle" data-i18n="embedModalTitle">嵌入网页与本机 CLI 复现</h3>
+          <button class="btn-ghost btn-xs" id="closeEmbedModalBtn" type="button">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="embed-tab-bar" role="tablist">
+            <button class="embed-tab active" type="button" data-embed-tab="iframe" data-i18n="embedTabIframe">嵌入网页 (iframe)</button>
+            <button class="embed-tab" type="button" data-embed-tab="cli" data-i18n="embedTabCli">本机 CLI 脚本</button>
+          </div>
+
+          <div id="embedPanelIframe" class="embed-panel">
+            <p class="embed-desc" data-i18n="embedIframeDesc">可直接粘贴到文档、博客、Notion 或项目主页，零上传运行交互式 LMFlow 管线。</p>
+            <div class="embed-options-row">
+              <div class="embed-height-chips" id="embedHeightChips">
+                <span class="mono-dim" data-i18n="embedHeightLabel">高度:</span>
+                <button class="chip-btn" type="button" data-embed-h="540">540px</button>
+                <button class="chip-btn active" type="button" data-embed-h="640">640px</button>
+                <button class="chip-btn" type="button" data-embed-h="760">760px</button>
+              </div>
+              <label class="embed-check-label">
+                <input type="checkbox" id="embedHideControlsToggle" />
+                <span data-i18n="embedHideControls">隐藏参数栏（纯画布）</span>
+              </label>
+            </div>
+            <pre id="embedIframeCode" class="yaml-code embed-code"></pre>
+            <div class="embed-actions-row">
+              <a id="embedPreviewLink" class="btn-outline-sm" href="#" target="_blank" rel="noopener" data-i18n="embedOpenPreview">新窗口预览嵌入效果 ↗</a>
+              <button class="btn-primary-sm" id="copyEmbedIframeBtn" type="button" data-i18n="embedCopyIframe">复制 iframe 代码</button>
+            </div>
+          </div>
+
+          <div id="embedPanelCli" class="embed-panel hidden">
+            <p class="embed-desc" data-i18n="embedCliDesc">将当前配置（含自定义 Playground YAML）导出为本机 lmflow CLI 复现命令，支持 Chrome Trace 与诊断 DOT。</p>
+            <pre id="embedCliCode" class="yaml-code embed-code"></pre>
+            <div class="embed-actions-row">
+              <button class="btn-primary-sm" id="copyEmbedCliBtn" type="button" data-i18n="embedCopyCli">复制完整 CLI 脚本</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EMBED MODE FLOATING WATERMARK LINK -->
+    <a id="embedOpenFullBtn" class="embed-open-full hidden" href="#" target="_blank" rel="noopener">
+      <img src="/favicon.svg" alt="" width="15" height="15" />
+      <span data-i18n="embedOpenFull">在 LMFlow Studio 完整打开 ↗</span>
+    </a>
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 

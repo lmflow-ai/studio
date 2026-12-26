@@ -1,0 +1,63 @@
+# LMFlow Studio — Adaptive Conditional-Route Enhancement (/studio/smart-enhance)
+# Demonstrates native type: route, Packet metadata predicates, and input_policy: immediate.
+stats: full
+executors:
+  - { name: web, type: DelegatingExecutor }
+
+input_ports: [rgba]
+output_ports: [out]
+
+nodes:
+  - name: analyze
+    kernel: StudioImageAnalyze
+    executor: web
+    input_ports: [rgba]
+    output_ports: [analyzed]
+
+  - name: router
+    type: route
+    executor: web
+    input_ports: [analyzed]
+    output_ports: [dark_branch, flat_branch, balanced_branch]
+    mode: first
+    unmatched: balanced_branch
+    routes:
+      - to: dark_branch
+        when: { metadata: mean_luma, op: lt, value: {{dark_threshold}} }
+      - to: flat_branch
+        when: { metadata: contrast, op: lt, value: {{contrast_threshold}} }
+
+  - name: night_boost
+    kernel: StudioLowLightBoost
+    executor: web
+    input_ports: [dark_branch]
+    output_ports: [night_out]
+    options:
+      strength: {{strength}}
+      shadow_lift: 0.6
+      vibrance: {{vibrance}}
+
+  - name: tone_stretch
+    kernel: StudioAutoTone
+    executor: web
+    input_ports: [flat_branch]
+    output_ports: [tone_out]
+    options:
+      strength: {{strength}}
+      vibrance: {{vibrance}}
+
+  - name: film_grade
+    kernel: StudioFilmGrade
+    executor: web
+    input_ports: [balanced_branch]
+    output_ports: [film_out]
+    options:
+      strength: {{strength}}
+      vibrance: {{vibrance}}
+
+  - name: join
+    kernel: StudioRouteJoin
+    executor: web
+    input_ports: [night_out, tone_out, film_out]
+    output_ports: [out]
+    input_policy: { type: immediate }

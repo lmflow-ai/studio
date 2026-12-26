@@ -6,6 +6,7 @@
 mod buffer;
 mod cartoon;
 mod depth;
+mod enhance;
 mod matting;
 mod pixelate;
 mod superres;
@@ -42,6 +43,7 @@ pub fn register_all_kernels() {
         let _ = register_kernel::<matting::StudioMatteUpsample>("StudioMatteUpsample");
         let _ = register_kernel::<matting::StudioGuidedRefine>("StudioGuidedRefine");
         let _ = register_kernel::<matting::StudioMatteCompose>("StudioMatteCompose");
+        let _ = register_kernel::<matting::StudioBgImageCompose>("StudioBgImageCompose");
         let _ = register_kernel::<matting::StudioSilhouetteCompose>("StudioSilhouetteCompose");
 
         let _ = register_kernel::<depth::StudioDepthNormalize>("StudioDepthNormalize");
@@ -50,6 +52,13 @@ pub fn register_all_kernels() {
         let _ = register_kernel::<superres::StudioSrTilePreprocess>("StudioSrTilePreprocess");
         let _ = register_kernel::<superres::StudioSrScaleFinish>("StudioSrScaleFinish");
         let _ = register_kernel::<superres::StudioDetailEnhance>("StudioDetailEnhance");
+
+        let _ = register_kernel::<enhance::StudioImageAnalyze>("StudioImageAnalyze");
+        let _ = register_kernel::<enhance::StudioLowLightBoost>("StudioLowLightBoost");
+        let _ = register_kernel::<enhance::StudioAutoTone>("StudioAutoTone");
+        let _ = register_kernel::<enhance::StudioFilmGrade>("StudioFilmGrade");
+        let _ = register_kernel::<enhance::StudioRouteJoin>("StudioRouteJoin");
+        let _ = register_kernel::<enhance::StudioFeedbackEcho>("StudioFeedbackEcho");
     });
 }
 
@@ -105,10 +114,16 @@ struct NodeStatDto {
 struct GraphTelemetry {
     stats_json: String,
     dot: String,
+    diag_dot: String,
+    output_meta_json: String,
     steps: usize,
 }
 
-fn collect_telemetry(graph: &Graph, steps: usize) -> GraphTelemetry {
+fn collect_telemetry_with_meta(
+    graph: &Graph,
+    steps: usize,
+    meta: Option<&lmflow::Metadata>,
+) -> GraphTelemetry {
     let mut stats = Vec::with_capacity(graph.node_count());
     for i in 0..graph.node_count() {
         if let Some(s) = graph.node_stats(i) {
@@ -124,11 +139,20 @@ fn collect_telemetry(graph: &Graph, steps: usize) -> GraphTelemetry {
             });
         }
     }
+    let output_meta_json = meta
+        .and_then(|m| serde_json::to_string(m).ok())
+        .unwrap_or_else(|| "{}".to_string());
     GraphTelemetry {
         stats_json: serde_json::to_string(&stats).unwrap_or_else(|_| "[]".to_string()),
         dot: graph.to_dot_with_view(DotView::Topology),
+        diag_dot: graph.to_dot_with_view(DotView::Diagnostics),
+        output_meta_json,
         steps,
     }
+}
+
+fn collect_telemetry(graph: &Graph, steps: usize) -> GraphTelemetry {
+    collect_telemetry_with_meta(graph, steps, None)
 }
 
 fn pump_to_completion(graph: &Graph) -> usize {
@@ -168,7 +192,48 @@ fn run_rgba_graph_inner(
         .try_next()
         .ok_or_else(|| Error::Kernel("graph produced no packet on port `out`".into()))?;
     let (ow, oh, bytes) = read_rgba(&out_pkt)?;
-    let telemetry = collect_telemetry(&graph, steps);
+    let telemetry = collect_telemetry_with_meta(&graph, steps, Some(out_pkt.metadata()));
+    Ok((bytes.to_vec(), ow, oh, telemetry))
+}
+
+fn run_feedback_graph_inner(
+    yaml: &str,
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    iterations: usize,
+) -> lmflow::Result<(Vec<u8>, usize, usize, GraphTelemetry)> {
+    register_all_kernels();
+    let cfg = prepare_wasm_config(yaml)?;
+    let graph = Graph::from_config(cfg)?;
+    let out = graph.add_poller("out")?;
+    graph.start()?;
+
+    let iters = iterations.clamp(1, 24);
+    let mut total_steps = 0usize;
+    let mut last_pkt = None;
+    for tick in 0..iters {
+        let pkt = make_rgba(width, height, rgba)?.at(Timestamp(tick as i64));
+        graph.input("rgba")?.send(pkt)?;
+        total_steps += pump_to_completion(&graph);
+        while let Some(p) = out.try_next() {
+            last_pkt = Some(p);
+        }
+    }
+    graph.close_all_inputs();
+    total_steps += pump_to_completion(&graph);
+    while let Some(p) = out.try_next() {
+        last_pkt = Some(p);
+    }
+
+    if let Some(err) = graph.last_error() {
+        return Err(Error::Kernel(err));
+    }
+
+    let out_pkt = last_pkt
+        .ok_or_else(|| Error::Kernel("feedback graph produced no packet on port `out`".into()))?;
+    let (ow, oh, bytes) = read_rgba(&out_pkt)?;
+    let telemetry = collect_telemetry_with_meta(&graph, total_steps, Some(out_pkt.metadata()));
     Ok((bytes.to_vec(), ow, oh, telemetry))
 }
 
@@ -231,6 +296,51 @@ fn run_postprocess_graph_inner(
     let out_pkt = out
         .try_next()
         .ok_or_else(|| Error::Kernel("postprocess graph produced no packet on port `out`".into()))?;
+    let (ow, oh, bytes) = read_rgba(&out_pkt)?;
+    let alpha_bytes = alpha_poller.and_then(|p| {
+        p.try_next()
+            .and_then(|pkt| read_gray(&pkt).ok().map(|(_, _, b)| b.to_vec()))
+    });
+    let telemetry = collect_telemetry(&graph, steps);
+    Ok((bytes.to_vec(), alpha_bytes, ow, oh, telemetry))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_postprocess_with_bg_graph_inner(
+    yaml: &str,
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    matte: &[f32],
+    matte_w: usize,
+    matte_h: usize,
+    bg_rgba: &[u8],
+    bg_w: usize,
+    bg_h: usize,
+) -> lmflow::Result<(Vec<u8>, Option<Vec<u8>>, usize, usize, GraphTelemetry)> {
+    register_all_kernels();
+    let cfg = prepare_wasm_config(yaml)?;
+    let graph = Graph::from_config(cfg)?;
+    let out = graph.add_poller("out")?;
+    let alpha_poller = graph.add_poller("refined_alpha").ok();
+    graph.start()?;
+
+    let rgba_pkt = make_rgba(width, height, rgba)?.at(Timestamp(0));
+    let matte_pkt = make_f32_tensor([1, 1, matte_h, matte_w], matte)?.at(Timestamp(0));
+    let bg_pkt = make_rgba(bg_w, bg_h, bg_rgba)?.at(Timestamp(0));
+    graph.input("rgba")?.send(rgba_pkt)?;
+    graph.input("matte")?.send(matte_pkt)?;
+    graph.input("bg_rgba")?.send(bg_pkt)?;
+    graph.close_all_inputs();
+    let steps = pump_to_completion(&graph);
+
+    if let Some(err) = graph.last_error() {
+        return Err(Error::Kernel(err));
+    }
+
+    let out_pkt = out
+        .try_next()
+        .ok_or_else(|| Error::Kernel("postprocess-bg graph produced no packet on port `out`".into()))?;
     let (ow, oh, bytes) = read_rgba(&out_pkt)?;
     let alpha_bytes = alpha_poller.and_then(|p| {
         p.try_next()
@@ -319,10 +429,150 @@ pub fn run_rgba_graph(
     )?;
     Reflect::set(
         &res,
+        &JsValue::from_str("diagDot"),
+        &JsValue::from_str(&telemetry.diag_dot),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("outputMetaJson"),
+        &JsValue::from_str(&telemetry.output_meta_json),
+    )?;
+    Reflect::set(
+        &res,
         &JsValue::from_str("steps"),
         &JsValue::from(telemetry.steps as u32),
     )?;
     Ok(res.into())
+}
+
+/// Execute a cyclic `back_edges` LMFlow YAML graph over N iterative ticks.
+#[wasm_bindgen]
+pub fn run_feedback_graph(
+    yaml: &str,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    iterations: u32,
+) -> std::result::Result<JsValue, JsValue> {
+    let (out_bytes, ow, oh, telemetry) = run_feedback_graph_inner(
+        yaml,
+        rgba,
+        width as usize,
+        height as usize,
+        iterations as usize,
+    )
+    .map_err(map_err)?;
+
+    let res = Object::new();
+    let arr = Uint8Array::from(out_bytes.as_slice());
+    Reflect::set(&res, &JsValue::from_str("rgba"), &arr)?;
+    Reflect::set(&res, &JsValue::from_str("width"), &JsValue::from(ow as u32))?;
+    Reflect::set(&res, &JsValue::from_str("height"), &JsValue::from(oh as u32))?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("nodeStatsJson"),
+        &JsValue::from_str(&telemetry.stats_json),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("dot"),
+        &JsValue::from_str(&telemetry.dot),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("diagDot"),
+        &JsValue::from_str(&telemetry.diag_dot),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("outputMetaJson"),
+        &JsValue::from_str(&telemetry.output_meta_json),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("steps"),
+        &JsValue::from(telemetry.steps as u32),
+    )?;
+    Ok(res.into())
+}
+
+/// Stateful live-stream session holding a running LMFlow Graph with native `back_edges`.
+#[wasm_bindgen]
+pub struct FeedbackGraphSession {
+    graph: Graph,
+    poller: lmflow::Poller,
+    tick: i64,
+}
+
+#[wasm_bindgen]
+impl FeedbackGraphSession {
+    #[wasm_bindgen(constructor)]
+    pub fn new(yaml: &str) -> std::result::Result<FeedbackGraphSession, JsValue> {
+        register_all_kernels();
+        let cfg = prepare_wasm_config(yaml).map_err(map_err)?;
+        let graph = Graph::from_config(cfg).map_err(map_err)?;
+        let poller = graph.add_poller("out").map_err(map_err)?;
+        graph.start().map_err(map_err)?;
+        Ok(Self {
+            graph,
+            poller,
+            tick: 0,
+        })
+    }
+
+    pub fn step(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> std::result::Result<JsValue, JsValue> {
+        let ts = Timestamp(self.tick);
+        self.tick += 1;
+        let pkt = make_rgba(width as usize, height as usize, rgba)
+            .map_err(map_err)?
+            .at(ts);
+        self.graph.input("rgba").map_err(map_err)?.send(pkt).map_err(map_err)?;
+        let steps = pump_to_completion(&self.graph);
+        if let Some(err) = self.graph.last_error() {
+            return Err(map_err(Error::Kernel(err)));
+        }
+        let mut last_pkt = None;
+        while let Some(p) = self.poller.try_next() {
+            last_pkt = Some(p);
+        }
+        let out_pkt = last_pkt.ok_or_else(|| {
+            map_err(Error::Kernel("live feedback session produced no packet on `out`".into()))
+        })?;
+        let (ow, oh, bytes) = read_rgba(&out_pkt).map_err(map_err)?;
+        let telemetry = collect_telemetry_with_meta(&self.graph, steps, Some(out_pkt.metadata()));
+
+        let res = Object::new();
+        let arr = Uint8Array::from(bytes);
+        Reflect::set(&res, &JsValue::from_str("rgba"), &arr)?;
+        Reflect::set(&res, &JsValue::from_str("width"), &JsValue::from(ow as u32))?;
+        Reflect::set(&res, &JsValue::from_str("height"), &JsValue::from(oh as u32))?;
+        Reflect::set(
+            &res,
+            &JsValue::from_str("nodeStatsJson"),
+            &JsValue::from_str(&telemetry.stats_json),
+        )?;
+        Reflect::set(
+            &res,
+            &JsValue::from_str("outputMetaJson"),
+            &JsValue::from_str(&telemetry.output_meta_json),
+        )?;
+        Reflect::set(
+            &res,
+            &JsValue::from_str("steps"),
+            &JsValue::from(telemetry.steps as u32),
+        )?;
+        Ok(res.into())
+    }
+
+    pub fn close(&mut self) {
+        self.graph.close_all_inputs();
+        let _ = pump_to_completion(&self.graph);
+    }
 }
 
 /// Execute the Stage 1 AI matting preprocess LMFlow YAML graph (RGBA8 -> NCHW F32).
@@ -381,6 +631,62 @@ pub fn run_postprocess_graph(
         matte,
         matte_w as usize,
         matte_h as usize,
+    )
+    .map_err(map_err)?;
+
+    let res = Object::new();
+    let arr = Uint8Array::from(out_bytes.as_slice());
+    Reflect::set(&res, &JsValue::from_str("rgba"), &arr)?;
+    if let Some(alpha) = alpha_bytes {
+        let alpha_arr = Uint8Array::from(alpha.as_slice());
+        Reflect::set(&res, &JsValue::from_str("alpha"), &alpha_arr)?;
+    }
+    Reflect::set(&res, &JsValue::from_str("width"), &JsValue::from(ow as u32))?;
+    Reflect::set(&res, &JsValue::from_str("height"), &JsValue::from(oh as u32))?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("nodeStatsJson"),
+        &JsValue::from_str(&telemetry.stats_json),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("dot"),
+        &JsValue::from_str(&telemetry.dot),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("steps"),
+        &JsValue::from(telemetry.steps as u32),
+    )?;
+    Ok(res.into())
+}
+
+/// Execute Stage 3 AI matting postprocess with a custom background image input port (`bg_rgba`).
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn run_postprocess_with_bg_graph(
+    yaml: &str,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    matte: &[f32],
+    matte_w: u32,
+    matte_h: u32,
+    bg_rgba: &[u8],
+    bg_width: u32,
+    bg_height: u32,
+) -> std::result::Result<JsValue, JsValue> {
+    let (out_bytes, alpha_bytes, ow, oh, telemetry) = run_postprocess_with_bg_graph_inner(
+        yaml,
+        rgba,
+        width as usize,
+        height as usize,
+        matte,
+        matte_w as usize,
+        matte_h as usize,
+        bg_rgba,
+        bg_width as usize,
+        bg_height as usize,
     )
     .map_err(map_err)?;
 
@@ -788,4 +1094,187 @@ output_ports: [out]
         assert!(tele.stats_json.contains("StudioSrScaleFinish"));
         assert!(tele.stats_json.contains("StudioDetailEnhance"));
     }
+
+    #[test]
+    fn matting_custom_bg_dual_input_graph() {
+        let (w, h) = (48, 36);
+        let rgba = synthetic_rgba(w, h);
+        // Bright cyan custom backdrop of a different aspect ratio (32x32) to verify cover resize
+        let mut bg = vec![0u8; 32 * 32 * 4];
+        for px in bg.chunks_exact_mut(4) {
+            px[0] = 20;
+            px[1] = 210;
+            px[2] = 240;
+            px[3] = 255;
+        }
+        let mut matte = vec![0.0f32; 24 * 24];
+        for y in 0..24 {
+            for x in 0..24 {
+                let dx = x as f32 - 12.0;
+                let dy = y as f32 - 12.0;
+                matte[y * 24 + x] = ((8.0 - (dx * dx + dy * dy).sqrt()) / 2.5).clamp(0.0, 1.0);
+            }
+        }
+        let yaml = r#"
+executors:
+  - { name: wasm, type: DelegatingExecutor }
+nodes:
+  - name: upsample
+    kernel: StudioMatteUpsample
+    executor: wasm
+    input_ports: [matte, rgba]
+    output_ports: [soft_alpha]
+  - name: refine
+    kernel: StudioGuidedRefine
+    executor: wasm
+    input_ports: [rgba, soft_alpha]
+    output_ports: [refined_alpha]
+    options: { radius: 3, eps: 0.001, feather: 0.5 }
+  - name: compose
+    kernel: StudioBgImageCompose
+    executor: wasm
+    input_ports: [rgba, refined_alpha, bg_rgba]
+    output_ports: [out]
+    options: { blur_radius: 2, decontaminate: true }
+input_ports: [rgba, matte, bg_rgba]
+output_ports: [out, refined_alpha]
+"#;
+        let (out, alpha, ow, oh, tele) =
+            run_postprocess_with_bg_graph_inner(yaml, &rgba, w, h, &matte, 24, 24, &bg, 32, 32)
+                .unwrap();
+        assert_eq!((ow, oh), (w, h));
+        assert_eq!(alpha.as_ref().map(Vec::len), Some(w * h));
+        assert!(tele.stats_json.contains("StudioBgImageCompose"));
+        // Corner should reflect custom cyan backdrop, center should reflect warm foreground
+        assert!(out[2] > 200 && out[0] < 60, "expected cyan bg at corner, got {:?}", &out[0..4]);
+        let c = ((h / 2) * w + (w / 2)) * 4;
+        assert!(out[c] > 180, "expected warm fg at center, got {:?}", &out[c..c + 4]);
+    }
+
+    #[test]
+    fn smart_enhance_conditional_route_graph() {
+        let w = 32;
+        let h = 24;
+        let yaml = r#"
+stats: full
+executors:
+  - { name: web, type: DelegatingExecutor }
+input_ports: [rgba]
+output_ports: [out]
+nodes:
+  - name: analyze
+    kernel: StudioImageAnalyze
+    executor: web
+    input_ports: [rgba]
+    output_ports: [analyzed]
+  - name: router
+    type: route
+    executor: web
+    input_ports: [analyzed]
+    output_ports: [dark_branch, flat_branch, balanced_branch]
+    mode: first
+    unmatched: balanced_branch
+    routes:
+      - to: dark_branch
+        when: { metadata: mean_luma, op: lt, value: 0.35 }
+      - to: flat_branch
+        when: { metadata: contrast, op: lt, value: 0.12 }
+  - name: night_boost
+    kernel: StudioLowLightBoost
+    executor: web
+    input_ports: [dark_branch]
+    output_ports: [night_out]
+    options: { strength: 0.85, shadow_lift: 0.6, vibrance: 0.25 }
+  - name: tone_stretch
+    kernel: StudioAutoTone
+    executor: web
+    input_ports: [flat_branch]
+    output_ports: [tone_out]
+    options: { strength: 0.85, vibrance: 0.25 }
+  - name: film_grade
+    kernel: StudioFilmGrade
+    executor: web
+    input_ports: [balanced_branch]
+    output_ports: [film_out]
+    options: { strength: 0.75, vibrance: 0.22 }
+  - name: join
+    kernel: StudioRouteJoin
+    executor: web
+    input_ports: [night_out, tone_out, film_out]
+    output_ports: [out]
+    input_policy: { type: immediate }
+"#;
+
+        // 1) Dark image -> routes exclusively to night_boost
+        let dark_img: Vec<u8> = (0..w * h).flat_map(|_| [22u8, 26, 36, 255]).collect();
+        let (out_dark, ow, oh, tele_dark) = run_rgba_graph_inner(yaml, &dark_img, w, h).unwrap();
+        assert_eq!((ow, oh), (w, h));
+        assert!(out_dark[0] > dark_img[0], "expected low-light lift");
+        assert!(tele_dark.output_meta_json.contains("night_boost"), "{}", tele_dark.output_meta_json);
+        let stats_dark: serde_json::Value = serde_json::from_str(&tele_dark.stats_json).unwrap();
+        let processed_of = |stats: &serde_json::Value, name: &str| -> u64 {
+            stats.as_array().unwrap().iter().find(|n| n["nodeName"] == name).unwrap()["processed"].as_u64().unwrap()
+        };
+        assert_eq!(processed_of(&stats_dark, "night_boost"), 1);
+        assert_eq!(processed_of(&stats_dark, "tone_stretch"), 0);
+        assert_eq!(processed_of(&stats_dark, "film_grade"), 0);
+
+        // 2) Flat mid-gray image -> routes exclusively to tone_stretch
+        let flat_img: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let v = if i % 2 == 0 { 130u8 } else { 142u8 };
+                [v, v, v, 255]
+            })
+            .collect();
+        let (_, _, _, tele_flat) = run_rgba_graph_inner(yaml, &flat_img, w, h).unwrap();
+        assert!(tele_flat.output_meta_json.contains("tone_stretch"), "{}", tele_flat.output_meta_json);
+        let stats_flat: serde_json::Value = serde_json::from_str(&tele_flat.stats_json).unwrap();
+        assert_eq!(processed_of(&stats_flat, "night_boost"), 0);
+        assert_eq!(processed_of(&stats_flat, "tone_stretch"), 1);
+        assert_eq!(processed_of(&stats_flat, "film_grade"), 0);
+
+        // 3) High-contrast balanced image -> unmatched -> film_grade
+        let balanced_img = synthetic_rgba(w, h);
+        let (_, _, _, tele_bal) = run_rgba_graph_inner(yaml, &balanced_img, w, h).unwrap();
+        assert!(tele_bal.output_meta_json.contains("film_grade"), "{}", tele_bal.output_meta_json);
+        let stats_bal: serde_json::Value = serde_json::from_str(&tele_bal.stats_json).unwrap();
+        assert_eq!(processed_of(&stats_bal, "night_boost"), 0);
+        assert_eq!(processed_of(&stats_bal, "tone_stretch"), 0);
+        assert_eq!(processed_of(&stats_bal, "film_grade"), 1);
+    }
+
+    #[test]
+    fn feedback_echo_back_edges_graph() {
+        let w = 32;
+        let h = 24;
+        let rgba = synthetic_rgba(w, h);
+        let yaml = r#"
+stats: full
+executors:
+  - { name: web, type: DelegatingExecutor }
+input_ports: [rgba]
+output_ports: [out]
+nodes:
+  - name: feedback_echo
+    kernel: StudioFeedbackEcho
+    executor: web
+    input_ports: [rgba, out]
+    output_ports: [out]
+    back_edges: [out]
+    options:
+      mode: neon_echo
+      decay: 0.78
+      drift_x: 4
+      drift_y: -2
+      hue_shift: 28.0
+"#;
+        let (out, ow, oh, tele) = run_feedback_graph_inner(yaml, &rgba, w, h, 5).unwrap();
+        assert_eq!((ow, oh), (w, h));
+        assert_eq!(out.len(), w * h * 4);
+        assert!(tele.output_meta_json.contains("\"feedback_ticks\":5"), "{}", tele.output_meta_json);
+        assert!(tele.output_meta_json.contains("\"feedback_active\":true"), "{}", tele.output_meta_json);
+        let diff_px = out.chunks_exact(4).zip(rgba.chunks_exact(4)).filter(|(a, b)| a != b).count();
+        assert!(diff_px > 100, "expected visible feedback trail, got {diff_px} changed pixels");
+    }
 }
+

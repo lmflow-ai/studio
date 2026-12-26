@@ -1,13 +1,38 @@
 /**
- * Live Webcam Streaming Controller with LMFlow-style drop-oldest backpressure.
- * Captures frames via getUserMedia and delivers them sequentially to the active
- * pipeline without ever queuing stale frames.
+ * Live Webcam Streaming Controller with LMFlow-style drop-oldest backpressure
+ * and processed-canvas MediaRecorder capture (WebM / MP4).
  */
 
 export function hasWebcamSupport() {
   return (
     typeof navigator !== "undefined" &&
     Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function")
+  );
+}
+
+export function pickRecordingMimeType() {
+  if (typeof window === "undefined" || typeof window.MediaRecorder !== "function") return "";
+  const candidates = [
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/mp4;codecs=avc1.42E01E",
+    "video/mp4",
+    "video/webm",
+  ];
+  for (const mime of candidates) {
+    if (typeof window.MediaRecorder.isTypeSupported !== "function" || window.MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return "";
+}
+
+export function hasRecordingSupport() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.MediaRecorder === "function" &&
+    typeof HTMLCanvasElement !== "undefined" &&
+    typeof HTMLCanvasElement.prototype.captureStream === "function"
   );
 }
 
@@ -29,6 +54,17 @@ export class WebcamController {
     this.lastFrameTimestamp = 0;
     this.lastMs = 0;
     this.lastBackend = "";
+
+    // Canvas MediaRecorder state
+    this.recorder = null;
+    this.recordStream = null;
+    this.recordChunks = [];
+    this.recordStartedAt = 0;
+    this.recordTimer = 0;
+    this.recordMime = "";
+    this.recordMaxMs = 60000;
+    this.onRecordTick = null;
+    this.onRecordDone = null;
   }
 
   async start({ facingMode = "user", maxWidth = 640, onFrame, onMetrics } = {}) {
@@ -78,6 +114,9 @@ export class WebcamController {
   }
 
   stop() {
+    if (this.isRecording()) {
+      this.stopRecording({ discard: false });
+    }
     this.active = false;
     this.paused = false;
     this.busy = false;
@@ -105,6 +144,103 @@ export class WebcamController {
       this.captureCanvas = null;
       this.captureCtx = null;
     }
+  }
+
+  isRecording() {
+    return Boolean(this.recorder && this.recorder.state === "recording");
+  }
+
+  startRecording(sourceCanvas, { fps = 30, maxDurationMs = 60000, onTick = null, onDone = null } = {}) {
+    if (!hasRecordingSupport()) {
+      throw new Error("MediaRecorder / captureStream is not supported in this browser");
+    }
+    if (!sourceCanvas || !sourceCanvas.width || !sourceCanvas.height) {
+      throw new Error("No live canvas available to record");
+    }
+    if (this.isRecording()) return;
+
+    const mimeType = pickRecordingMimeType();
+    const stream = sourceCanvas.captureStream(fps);
+    const opts = mimeType ? { mimeType, videoBitsPerSecond: 4_000_000 } : { videoBitsPerSecond: 4_000_000 };
+    const recorder = new window.MediaRecorder(stream, opts);
+
+    this.recorder = recorder;
+    this.recordStream = stream;
+    this.recordChunks = [];
+    this.recordStartedAt = performance.now();
+    this.recordMime = recorder.mimeType || mimeType || "video/webm";
+    this.recordMaxMs = maxDurationMs;
+    this.onRecordTick = onTick;
+    this.onRecordDone = onDone;
+    this._discardRecording = false;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        this.recordChunks.push(ev.data);
+      }
+    };
+    recorder.onstop = () => {
+      if (this.recordTimer) {
+        clearInterval(this.recordTimer);
+        this.recordTimer = 0;
+      }
+      const elapsedMs = Math.max(0, performance.now() - this.recordStartedAt);
+      const chunks = this.recordChunks;
+      const mime = this.recordMime || "video/webm";
+      const doneCb = this.onRecordDone;
+      const discard = this._discardRecording;
+
+      this.recordChunks = [];
+      this.recorder = null;
+      this.onRecordTick = null;
+      this.onRecordDone = null;
+      if (this.recordStream) {
+        for (const t of this.recordStream.getTracks()) {
+          try {
+            t.stop();
+          } catch {
+            // ignore
+          }
+        }
+        this.recordStream = null;
+      }
+
+      if (!discard && chunks.length > 0 && doneCb) {
+        const blob = new Blob(chunks, { type: mime });
+        const ext = mime.includes("mp4") ? "mp4" : "webm";
+        doneCb({ blob, mime, ext, elapsedMs });
+      } else if (doneCb) {
+        doneCb(null);
+      }
+    };
+
+    recorder.start(250);
+    onTick?.({ elapsedMs: 0, maxMs: maxDurationMs, mime: this.recordMime });
+    this.recordTimer = setInterval(() => {
+      if (!this.isRecording()) return;
+      const elapsedMs = performance.now() - this.recordStartedAt;
+      this.onRecordTick?.({ elapsedMs, maxMs: this.recordMaxMs, mime: this.recordMime });
+      if (elapsedMs >= this.recordMaxMs) {
+        this.stopRecording({ discard: false });
+      }
+    }, 250);
+  }
+
+  stopRecording({ discard = false } = {}) {
+    if (!this.recorder) return false;
+    this._discardRecording = discard;
+    if (this.recordTimer) {
+      clearInterval(this.recordTimer);
+      this.recordTimer = 0;
+    }
+    try {
+      if (this.recorder.state !== "inactive") {
+        this.recorder.stop();
+      }
+    } catch {
+      // ignore
+    }
+    return true;
   }
 
   togglePause() {
@@ -135,6 +271,7 @@ export class WebcamController {
     return {
       active: this.active,
       paused: this.paused,
+      recording: this.isRecording(),
       fps,
       lastMs: this.lastMs,
       dropped: this.droppedFrames,

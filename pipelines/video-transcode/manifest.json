@@ -1,6 +1,6 @@
 {
   "slug": "video-transcode",
-  "order": 7,
+  "order": 9,
   "name": "视频编解码转码 PPL",
   "nameEn": "Video Transcode PPL",
   "shortName": "视频转码",
@@ -128,5 +128,9 @@
         "port": "out_bytes"
       }
     ]
+  },
+  "author": {
+    "name": "LMFlow-AI",
+    "github": "lmflow-ai"
   }
 }

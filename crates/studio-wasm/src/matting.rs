@@ -470,6 +470,162 @@ fn blur_rgba_bokeh(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
     out
 }
 
+/// Foreground color decontamination along semi-transparent hair fringe.
+fn decontaminate_foreground(rgba: &[u8], alpha_u8: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let n = w * h;
+    let mut wr = vec![0.0f32; n];
+    let mut wg = vec![0.0f32; n];
+    let mut wb = vec![0.0f32; n];
+    let mut wa = vec![0.0f32; n];
+    for i in 0..n {
+        let a = alpha_u8[i] as f32 / 255.0;
+        let weight = a * a;
+        let p = i * 4;
+        wr[i] = rgba[p] as f32 * weight;
+        wg[i] = rgba[p + 1] as f32 * weight;
+        wb[i] = rgba[p + 2] as f32 * weight;
+        wa[i] = weight;
+    }
+    let mut tmp = vec![0.0f32; n];
+    let mut mr = vec![0.0f32; n];
+    let mut mg = vec![0.0f32; n];
+    let mut mb = vec![0.0f32; n];
+    let mut ma = vec![0.0f32; n];
+    let rad = 5usize;
+    box_mean(&wr, w, h, rad, &mut tmp, &mut mr);
+    box_mean(&wg, w, h, rad, &mut tmp, &mut mg);
+    box_mean(&wb, w, h, rad, &mut tmp, &mut mb);
+    box_mean(&wa, w, h, rad, &mut tmp, &mut ma);
+
+    let mut cleaned = rgba.to_vec();
+    for i in 0..n {
+        let a = alpha_u8[i] as f32 / 255.0;
+        if a > 0.02 && a < 0.92 && ma[i] > 1e-4 {
+            let est_r = (mr[i] / ma[i]).clamp(0.0, 255.0);
+            let est_g = (mg[i] / ma[i]).clamp(0.0, 255.0);
+            let est_b = (mb[i] / ma[i]).clamp(0.0, 255.0);
+            let t = (1.0 - a) * 0.72;
+            let p = i * 4;
+            cleaned[p] = clamp_u8(rgba[p] as f32 * (1.0 - t) + est_r * t);
+            cleaned[p + 1] = clamp_u8(rgba[p + 1] as f32 * (1.0 - t) + est_g * t);
+            cleaned[p + 2] = clamp_u8(rgba[p + 2] as f32 * (1.0 - t) + est_b * t);
+        }
+    }
+    cleaned
+}
+
+/// Bilinear aspect-fill (CSS object-fit: cover) resize of an RGBA background image.
+fn resize_rgba_cover(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+    if sw == dw && sh == dh {
+        return src.to_vec();
+    }
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return vec![0u8; dw * dh * 4];
+    }
+    let scale = (dw as f32 / sw as f32).max(dh as f32 / sh as f32);
+    let crop_w = dw as f32 / scale;
+    let crop_h = dh as f32 / scale;
+    let off_x = (sw as f32 - crop_w) * 0.5;
+    let off_y = (sh as f32 - crop_h) * 0.5;
+
+    let mut out = vec![255u8; dw * dh * 4];
+    for y in 0..dh {
+        let sy = (off_y + (y as f32 + 0.5) / scale - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = sy - y0 as f32;
+        for x in 0..dw {
+            let sx = (off_x + (x as f32 + 0.5) / scale - 0.5).clamp(0.0, (sw - 1) as f32);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = sx - x0 as f32;
+
+            let i00 = (y0 * sw + x0) * 4;
+            let i10 = (y0 * sw + x1) * 4;
+            let i01 = (y1 * sw + x0) * 4;
+            let i11 = (y1 * sw + x1) * 4;
+            let dst = (y * dw + x) * 4;
+            for c in 0..3 {
+                let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
+                let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
+                out[dst + c] = clamp_u8(top * (1.0 - wy) + bot * wy);
+            }
+            out[dst + 3] = 255;
+        }
+    }
+    out
+}
+
+/// Dual-image matting compositor: fuses decontaminated foreground with a custom background image
+/// (automatically aspect-fill cover-resized and optionally bokeh-blurred).
+///
+/// Input 0: rgba (foreground [H, W, 4])
+/// Input 1: refined (soft U8 alpha [H, W])
+/// Input 2: bg_rgba (custom backdrop [BH, BW, 4])
+/// Output 0: out ([H, W, 4])
+#[derive(Default)]
+pub struct StudioBgImageCompose {
+    blur_radius: usize,
+    decontaminate: bool,
+}
+
+impl Kernel for StudioBgImageCompose {
+    fn get_contract(c: &mut KernelContract) {
+        c.input_type(0, type_id::BUFFER);
+        c.input_type(1, type_id::BUFFER);
+        c.input_type(2, type_id::BUFFER);
+        c.output_type(0, type_id::BUFFER);
+    }
+
+    fn initialize(&mut self, cc: &mut KernelCtx) -> Result<()> {
+        self.blur_radius = cc.option_i64("blur_radius", 0).clamp(0, 48) as usize;
+        self.decontaminate = cc.option_bool("decontaminate", true);
+        Ok(())
+    }
+
+    fn process(&mut self, cc: &mut KernelCtx) -> Result<()> {
+        let rgba_pkt = cc
+            .input(0)
+            .ok_or_else(|| cc.fail("StudioBgImageCompose: missing rgba input 0"))?;
+        let alpha_pkt = cc
+            .input(1)
+            .ok_or_else(|| cc.fail("StudioBgImageCompose: missing refined alpha input 1"))?;
+        let bg_pkt = cc
+            .input(2)
+            .ok_or_else(|| cc.fail("StudioBgImageCompose: missing bg_rgba input 2"))?;
+        let (w, h, rgba) = read_rgba(rgba_pkt)?;
+        let (aw, ah, alpha_u8) = read_gray(alpha_pkt)?;
+        let (bw, bh, bg_src) = read_rgba(bg_pkt)?;
+        if w != aw || h != ah {
+            return Err(cc.fail("StudioBgImageCompose: rgba and alpha dimensions differ"));
+        }
+
+        let fg_rgb = if self.decontaminate {
+            decontaminate_foreground(rgba, alpha_u8, w, h)
+        } else {
+            rgba.to_vec()
+        };
+
+        let mut bg_fitted = resize_rgba_cover(bg_src, bw, bh, w, h);
+        if self.blur_radius > 0 {
+            bg_fitted = blur_rgba_bokeh(&bg_fitted, w, h, self.blur_radius);
+        }
+
+        let n = w * h;
+        let mut out = vec![255u8; n * 4];
+        for i in 0..n {
+            let p = i * 4;
+            let a = alpha_u8[i] as f32 / 255.0;
+            let inv_a = 1.0 - a;
+            out[p] = clamp_u8(fg_rgb[p] as f32 * a + bg_fitted[p] as f32 * inv_a);
+            out[p + 1] = clamp_u8(fg_rgb[p + 1] as f32 * a + bg_fitted[p + 1] as f32 * inv_a);
+            out[p + 2] = clamp_u8(fg_rgb[p + 2] as f32 * a + bg_fitted[p + 2] as f32 * inv_a);
+            out[p + 3] = 255;
+        }
+        cc.emit(0, make_rgba(w, h, &out)?)
+    }
+}
+
 /// Matte foreground compositor supporting transparent cutout, solid ID backdrop,
 /// linear studio gradient, and portrait bokeh blur, with edge color decontamination.
 ///
@@ -517,51 +673,8 @@ impl Kernel for StudioMatteCompose {
         }
 
         let n = w * h;
-        // Optional foreground color decontamination along semi-transparent hair fringe:
-        // estimate local foreground color via alpha-weighted box mean so translucent pixels
-        // don't carry background halo tint.
-        let fg_rgb: Vec<u8> = if self.decontaminate {
-            let mut wr = vec![0.0f32; n];
-            let mut wg = vec![0.0f32; n];
-            let mut wb = vec![0.0f32; n];
-            let mut wa = vec![0.0f32; n];
-            for i in 0..n {
-                let a = alpha_u8[i] as f32 / 255.0;
-                // Weight heavily toward confident foreground pixels
-                let weight = a * a;
-                let p = i * 4;
-                wr[i] = rgba[p] as f32 * weight;
-                wg[i] = rgba[p + 1] as f32 * weight;
-                wb[i] = rgba[p + 2] as f32 * weight;
-                wa[i] = weight;
-            }
-            let mut tmp = vec![0.0f32; n];
-            let mut mr = vec![0.0f32; n];
-            let mut mg = vec![0.0f32; n];
-            let mut mb = vec![0.0f32; n];
-            let mut ma = vec![0.0f32; n];
-            let rad = 5usize;
-            box_mean(&wr, w, h, rad, &mut tmp, &mut mr);
-            box_mean(&wg, w, h, rad, &mut tmp, &mut mg);
-            box_mean(&wb, w, h, rad, &mut tmp, &mut mb);
-            box_mean(&wa, w, h, rad, &mut tmp, &mut ma);
-
-            let mut cleaned = rgba.to_vec();
-            for i in 0..n {
-                let a = alpha_u8[i] as f32 / 255.0;
-                if a > 0.02 && a < 0.92 && ma[i] > 1e-4 {
-                    let est_r = (mr[i] / ma[i]).clamp(0.0, 255.0);
-                    let est_g = (mg[i] / ma[i]).clamp(0.0, 255.0);
-                    let est_b = (mb[i] / ma[i]).clamp(0.0, 255.0);
-                    // Blend smoothly toward local foreground estimate on translucent edges
-                    let t = (1.0 - a) * 0.72;
-                    let p = i * 4;
-                    cleaned[p] = clamp_u8(rgba[p] as f32 * (1.0 - t) + est_r * t);
-                    cleaned[p + 1] = clamp_u8(rgba[p + 1] as f32 * (1.0 - t) + est_g * t);
-                    cleaned[p + 2] = clamp_u8(rgba[p + 2] as f32 * (1.0 - t) + est_b * t);
-                }
-            }
-            cleaned
+        let fg_rgb = if self.decontaminate {
+            decontaminate_foreground(rgba, alpha_u8, w, h)
         } else {
             rgba.to_vec()
         };

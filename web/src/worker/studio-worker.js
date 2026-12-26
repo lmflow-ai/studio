@@ -9,8 +9,11 @@
 import initWasm, {
   init_studio,
   run_rgba_graph,
+  run_feedback_graph,
+  FeedbackGraphSession,
   run_preprocess_graph,
   run_postprocess_graph,
+  run_postprocess_with_bg_graph,
   run_dual_rgba_graph,
 } from "../wasm-pkg/lmflow_studio_wasm.js";
 import wasmUrl from "../wasm-pkg/lmflow_studio_wasm_bg.wasm?url";
@@ -31,6 +34,35 @@ const sessionLoading = new Map();
 const matteCache = new Map();
 const depthCache = new Map();
 const srCache = new Map();
+let feedbackSession = null;
+let feedbackSessionKey = "";
+
+function closeFeedbackSession() {
+  if (feedbackSession) {
+    try {
+      feedbackSession.close?.();
+    } catch {
+      // ignore
+    }
+    try {
+      feedbackSession.free?.();
+    } catch {
+      // ignore
+    }
+    feedbackSession = null;
+    feedbackSessionKey = "";
+  }
+}
+
+function safeParseJsonObj(raw) {
+  if (!raw || typeof raw !== "string") return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 function isEn(lang) {
   return String(lang || "").toLowerCase().startsWith("en");
@@ -567,6 +599,7 @@ self.onmessage = async (event) => {
     }
 
     if (type === "release_resources") {
+      closeFeedbackSession();
       matteCache.clear();
       depthCache.clear();
       srCache.clear();
@@ -579,6 +612,7 @@ self.onmessage = async (event) => {
     }
 
     if (type === "clear_model_cache") {
+      closeFeedbackSession();
       await releaseAllSessions();
       matteCache.clear();
       depthCache.clear();
@@ -643,23 +677,29 @@ self.onmessage = async (event) => {
         }
       }
 
-      let outRgba, outW, outH, outDot, outSteps, stats, timings;
+      let outRgba, outW, outH, outDot, outDiagDot, outSteps, stats, timings, outputMeta;
       const res = run_rgba_graph(msg.yaml, rgba, msg.width, msg.height);
       try {
         outRgba = new Uint8Array(res.rgba);
         outW = res.width;
         outH = res.height;
         outDot = res.dot;
+        outDiagDot = res.diagDot || "";
         outSteps = res.steps;
+        outputMeta = safeParseJsonObj(res.outputMetaJson);
         ({ stats, timings } = parseNodeStats(res.nodeStatsJson));
       } finally {
         res.free?.();
       }
+      const skippedNodes = stats
+        .filter((s) => Number(s.processed || 0) === 0 && s.nodeName !== "router")
+        .map((s) => s.nodeName);
+      const executedStats = stats.filter((s) => Number(s.processed || 0) > 0);
       const timeline =
         msg.slug === "cartoon"
           ? buildCartoonTimeline(timings, "cpu")
           : buildLinearTimeline(
-              stats.map((s) => ({
+              (executedStats.length ? executedStats : stats).map((s) => ({
                 id: s.nodeName,
                 label: s.nodeName,
                 kernel: s.nodeName,
@@ -678,10 +718,174 @@ self.onmessage = async (event) => {
             height: outH,
             timings,
             nodeStats: stats,
+            skippedNodes,
+            outputMeta,
             timeline,
             dot: outDot,
+            diagDot: outDiagDot,
             steps: outSteps,
             engineLabel: `LMFlow-AI · ${epText(false, lang)}`,
+            ep: epText(false, lang),
+            postBackend: "cpu",
+            abiVersion: meta.lmflowAbiVersion,
+          },
+        },
+        [outRgba.buffer]
+      );
+      return;
+    }
+
+    if (type === "run_feedback") {
+      const meta = await ensureWasm();
+      const rgba = new Uint8Array(msg.rgbaBuffer);
+      const iterations = Math.max(1, Math.min(20, Number(msg.iterations || 6)));
+
+      let outRgba, outW, outH, outDot, outDiagDot, outSteps, stats, timings, outputMeta;
+      if (msg.liveMode) {
+        const key = msg.yaml + "::" + msg.width + "x" + msg.height;
+        if (!feedbackSession || feedbackSessionKey !== key) {
+          closeFeedbackSession();
+          feedbackSession = new FeedbackGraphSession(msg.yaml);
+          feedbackSessionKey = key;
+        }
+        const res = feedbackSession.step(rgba, msg.width, msg.height);
+        try {
+          outRgba = new Uint8Array(res.rgba);
+          outW = res.width;
+          outH = res.height;
+          outDot = res.dot;
+          outDiagDot = res.diagDot || "";
+          outSteps = res.steps;
+          outputMeta = safeParseJsonObj(res.outputMetaJson);
+          ({ stats, timings } = parseNodeStats(res.nodeStatsJson));
+        } finally {
+          res.free?.();
+        }
+      } else {
+        closeFeedbackSession();
+        self.postMessage({
+          id,
+          progress: true,
+          nodeId: "feedback_echo",
+          done: false,
+          stage: en
+            ? "Running LMFlow cyclic feedback loop (" + iterations + " ticks)…"
+            : "正在执行 LMFlow 反馈回路 (" + iterations + " 步迭代)…",
+        });
+        const res = run_feedback_graph(msg.yaml, rgba, msg.width, msg.height, iterations);
+        try {
+          outRgba = new Uint8Array(res.rgba);
+          outW = res.width;
+          outH = res.height;
+          outDot = res.dot;
+          outDiagDot = res.diagDot || "";
+          outSteps = res.steps;
+          outputMeta = safeParseJsonObj(res.outputMetaJson);
+          ({ stats, timings } = parseNodeStats(res.nodeStatsJson));
+        } finally {
+          res.free?.();
+        }
+      }
+
+      const timeline = buildLinearTimeline(
+        stats.map((s) => ({
+          id: s.nodeName,
+          label: s.nodeName + (msg.liveMode ? "" : " (" + iterations + "×)"),
+          kernel: s.nodeName,
+          durationMs: Number((Number(s.totalProcessUs || 0) / 1000).toFixed(2)),
+          backend: "cpu",
+        }))
+      );
+
+      self.postMessage(
+        {
+          id,
+          ok: true,
+          result: {
+            rgbaBuffer: outRgba.buffer,
+            width: outW,
+            height: outH,
+            timings,
+            nodeStats: stats,
+            skippedNodes: [],
+            outputMeta,
+            timeline,
+            dot: outDot,
+            diagDot: outDiagDot,
+            steps: outSteps,
+            engineLabel: en ? "LMFlow-AI · Cyclic Loop" : "LMFlow-AI · 反馈回路",
+            ep: epText(false, lang),
+            postBackend: "cpu",
+            abiVersion: meta.lmflowAbiVersion,
+          },
+        },
+        [outRgba.buffer]
+      );
+      return;
+    }
+
+    if (type === "run_custom_yaml") {
+      const meta = await ensureWasm();
+      const rgba = new Uint8Array(msg.rgbaBuffer);
+      const yaml = String(msg.yaml || "");
+      const hasBackEdges = /(^|\n)\s*back_edges\s*:/m.test(yaml);
+      const iterations = Math.max(2, Math.min(14, Number(msg.iterations || 5)));
+
+      self.postMessage({
+        id,
+        progress: true,
+        stage: en
+          ? "Validating & running custom LMFlow YAML graph…"
+          : "正在校验并执行自定义 LMFlow YAML 算子图…",
+      });
+
+      let outRgba, outW, outH, outDot, outDiagDot, outSteps, stats, timings, outputMeta;
+      const res = hasBackEdges
+        ? run_feedback_graph(yaml, rgba, msg.width, msg.height, iterations)
+        : run_rgba_graph(yaml, rgba, msg.width, msg.height);
+      try {
+        outRgba = new Uint8Array(res.rgba);
+        outW = res.width;
+        outH = res.height;
+        outDot = res.dot;
+        outDiagDot = res.diagDot || "";
+        outSteps = res.steps;
+        outputMeta = safeParseJsonObj(res.outputMetaJson);
+        ({ stats, timings } = parseNodeStats(res.nodeStatsJson));
+      } finally {
+        res.free?.();
+      }
+      const skippedNodes = stats
+        .filter((s) => Number(s.processed || 0) === 0 && s.nodeName !== "router")
+        .map((s) => s.nodeName);
+      const executedStats = stats.filter((s) => Number(s.processed || 0) > 0);
+      const timeline = buildLinearTimeline(
+        (executedStats.length ? executedStats : stats).map((s) => ({
+          id: s.nodeName,
+          label: s.nodeName,
+          kernel: s.nodeName,
+          durationMs: Number((Number(s.totalProcessUs || 0) / 1000).toFixed(2)),
+          backend: "cpu",
+        }))
+      );
+
+      self.postMessage(
+        {
+          id,
+          ok: true,
+          result: {
+            rgbaBuffer: outRgba.buffer,
+            width: outW,
+            height: outH,
+            timings,
+            nodeStats: stats,
+            skippedNodes,
+            outputMeta,
+            timeline,
+            dot: outDot,
+            diagDot: outDiagDot,
+            steps: outSteps,
+            engineLabel: en ? "LMFlow-AI · Custom YAML" : "LMFlow-AI · 自定义管线",
             ep: epText(false, lang),
             postBackend: "cpu",
             abiVersion: meta.lmflowAbiVersion,
@@ -851,6 +1055,11 @@ self.onmessage = async (event) => {
       let postH = msg.height;
       let postBackend = "cpu";
 
+      const bgRgba = msg.bgRgbaBuffer ? new Uint8Array(msg.bgRgbaBuffer) : null;
+      const bgW = msg.bgWidth || msg.width;
+      const bgH = msg.bgHeight || msg.height;
+      const isCustomBg = msg.slug === "matting" && msg.params?.bg_mode === "custom" && Boolean(bgRgba);
+
       if (await canUseWebGpu()) {
         try {
           const gpuPost = await webgpuEngine.runMattingPost(
@@ -867,6 +1076,7 @@ self.onmessage = async (event) => {
               matteCacheKey: cacheKey,
               autoNormalize: Boolean(modelSpec.autoNormalize),
               matteMinMax: cachedMatte.matteMinMax,
+              bgRgba: isCustomBg ? bgRgba : null,
             }
           );
           outRgba = gpuPost.rgba;
@@ -882,15 +1092,28 @@ self.onmessage = async (event) => {
       }
 
       if (!outRgba) {
-        const postRes = run_postprocess_graph(
-          msg.postYaml,
-          rgba,
-          msg.width,
-          msg.height,
-          cachedMatte.matte,
-          cachedMatte.matteW,
-          cachedMatte.matteH
-        );
+        const postRes = isCustomBg
+          ? run_postprocess_with_bg_graph(
+              msg.postYaml,
+              rgba,
+              msg.width,
+              msg.height,
+              cachedMatte.matte,
+              cachedMatte.matteW,
+              cachedMatte.matteH,
+              bgRgba,
+              bgW,
+              bgH
+            )
+          : run_postprocess_graph(
+              msg.postYaml,
+              rgba,
+              msg.width,
+              msg.height,
+              cachedMatte.matte,
+              cachedMatte.matteW,
+              cachedMatte.matteH
+            );
         try {
           outRgba = new Uint8Array(postRes.rgba);
           outAlpha = postRes.alpha ? new Uint8Array(postRes.alpha) : null;
@@ -916,7 +1139,7 @@ self.onmessage = async (event) => {
         { id: "onnx", label: lbl, kernel: "AI Matting", durationMs: timings.onnx, backend: cachedMatte.isGpu ? "webgpu" : "ai", cached: cacheHit },
         { id: "upsample", label: "MatteUpsample", kernel: "StudioMatteUpsample", durationMs: timings.upsample || 0.2, backend: postBackend },
         { id: "refine", label: "GuidedRefine", kernel: "StudioGuidedRefine", durationMs: timings.refine || 0.5, backend: postBackend },
-        { id: tailId, label: tailId === "silhouette" ? "SilhouetteCompose" : "MatteCompose", kernel: tailId === "silhouette" ? "StudioSilhouetteCompose" : "StudioMatteCompose", durationMs: timings[tailId] || 0.3, backend: postBackend },
+        { id: tailId, label: tailId === "silhouette" ? "SilhouetteCompose" : isCustomBg ? "BgImageCompose" : "MatteCompose", kernel: tailId === "silhouette" ? "StudioSilhouetteCompose" : isCustomBg ? "StudioBgImageCompose" : "StudioMatteCompose", durationMs: timings[tailId] || 0.3, backend: postBackend },
       ]);
       const anyGpu = postBackend === "webgpu" || cachedMatte.isGpu;
       const effectiveEp = epText(anyGpu, lang);

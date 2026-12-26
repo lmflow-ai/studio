@@ -1,6 +1,6 @@
 {
   "slug": "super-res",
-  "order": 6,
+  "order": 8,
   "name": "AI 画质超分 PPL",
   "nameEn": "AI Super-Res PPL",
   "shortName": "AI 画质超分",
@@ -178,5 +178,9 @@
         "port": "out"
       }
     ]
+  },
+  "author": {
+    "name": "LMFlow-AI",
+    "github": "lmflow-ai"
   }
 }
