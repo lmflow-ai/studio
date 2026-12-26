@@ -1,5 +1,6 @@
 # LMFlow Studio — Preset PPL: Video Silhouette (/studio/video-silhouette)
-# Start local/remote engine and auto-open Studio:
+# Combines official FFmpeg video kernels (VideoFileRead / VideoDecode / VideoEncode / VideoFileWrite)
+# with human matting + hair silhouette kernels on your local/remote lmflow studio engine:
 #   lmflow studio --open
 # Or run directly via native lmflow CLI:
 #   lmflow run pipelines/video-silhouette/graph.yaml -- input=clip.mp4 output=silhouette.mp4
@@ -8,13 +9,19 @@ executors:
   - { name: io, type: ThreadPoolExecutor, num_threads: 2 }
   - { name: gpu, type: ThreadPoolExecutor, num_threads: 1 }
 nodes:
-  - name: decode
-    kernel: FfmpegVideoDecode
+  - name: read
+    kernel: VideoFileRead
     executor: io
-    output_ports: [frame]
+    output_ports: [raw_bytes]
     options:
       path: "${input}"
-      fps: {{fps}}
+  - name: decode
+    kernel: VideoDecode
+    executor: io
+    input_ports: [raw_bytes]
+    output_ports: [frame]
+    options:
+      format: "{{codec}}"
   - name: matte
     kernel: HumanMattingKernel
     executor: gpu
@@ -39,10 +46,15 @@ nodes:
       fg_color: "{{fg_color}}"
       bg_preset: "{{bg_preset}}"
   - name: encode
-    kernel: FfmpegVideoEncode
+    kernel: VideoEncode
     executor: io
     input_ports: [out_frame]
+    output_ports: [out_bytes]
+    options:
+      format: "{{codec}}"
+  - name: write
+    kernel: VideoFileWrite
+    executor: io
+    input_ports: [out_bytes]
     options:
       path: "${output}"
-      fps: {{fps}}
-      crf: {{crf}}

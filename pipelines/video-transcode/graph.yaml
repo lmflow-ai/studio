@@ -1,0 +1,36 @@
+# LMFlow Studio — Preset PPL: Video Transcode (/studio/video-transcode)
+# Start local/remote engine with the official FFmpeg video plugin and auto-open Studio:
+#   LMFLOW_KERNEL_PATH=/path/to/video-plugin lmflow studio --open
+# Or run directly via native lmflow CLI:
+#   lmflow run pipelines/video-transcode/graph.yaml -- input=clip.mp4 output=transcoded.mp4
+stats: full
+executors:
+  - { name: io, type: ThreadPoolExecutor, num_threads: 2 }
+  - { name: codec, type: ThreadPoolExecutor, num_threads: 2 }
+nodes:
+  - name: read
+    kernel: VideoFileRead
+    executor: io
+    output_ports: [raw_bytes]
+    options:
+      path: "${input}"
+  - name: decode
+    kernel: VideoDecode
+    executor: codec
+    input_ports: [raw_bytes]
+    output_ports: [frame]
+    options:
+      format: "{{input_format}}"
+  - name: encode
+    kernel: VideoEncode
+    executor: codec
+    input_ports: [frame]
+    output_ports: [out_bytes]
+    options:
+      format: "{{output_format}}"
+  - name: write
+    kernel: VideoFileWrite
+    executor: io
+    input_ports: [out_bytes]
+    options:
+      path: "${output}"

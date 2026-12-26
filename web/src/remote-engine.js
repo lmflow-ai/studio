@@ -99,14 +99,64 @@ export function buildRemoteOutputUrl(jobId, { download = false } = {}) {
   );
 }
 
+function isPrivateOrLoopbackUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (host === "localhost" || host === "::1" || host.endsWith(".local")) return true;
+    if (/^127\.\d+\.\d+\.\d+$/.test(host)) return true;
+    if (/^10\.\d+\.\d+\.\d+$/.test(host)) return true;
+    if (/^192\.168\.\d+\.\d+$/.test(host)) return true;
+    const m172 = host.match(/^172\.(\d+)\.\d+\.\d+$/);
+    if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function queryLocalNetworkPermissionState() {
+  if (typeof navigator === "undefined" || !navigator.permissions?.query) return null;
+  const names = ["local-network-access", "loopback-network", "local-network"];
+  let fallbackState = null;
+  for (const name of names) {
+    try {
+      const res = await navigator.permissions.query({ name });
+      if (res?.state === "denied") return "denied";
+      if (res?.state === "granted") fallbackState = "granted";
+      else if (!fallbackState && res?.state) fallbackState = res.state;
+    } catch {
+      // Browser does not support this permission descriptor
+    }
+  }
+  return fallbackState;
+}
+
+async function diagnoseNetworkError(url) {
+  const isHttpsPage =
+    typeof window !== "undefined" && window.location?.protocol === "https:";
+  if (isHttpsPage && isPrivateOrLoopbackUrl(url)) {
+    const perm = await queryLocalNetworkPermissionState();
+    if (perm === "denied") {
+      return (
+        "浏览器已拦截本地网络访问权限：请点击地址栏左侧的「网站设置 / 权限」图标，" +
+        "允许「本地网络访问 (Local Network Access)」后重新点击连接"
+      );
+    }
+    return (
+      "无法连接到本机引擎：请确认已在终端运行 lmflow studio；" +
+      "若浏览器弹出「访问本地网络设备」提示请点击允许（Chrome 可在地址栏左侧权限设置中开启）"
+    );
+  }
+  return "无法连接到引擎地址，请确认已在终端运行 lmflow studio，或检查地址/防火墙设置";
+}
+
 async function fetchJson(url, opts = {}) {
   let resp;
   try {
     resp = await fetch(url, opts);
   } catch (err) {
-    throw new Error(
-      "无法连接到引擎地址，请确认已在终端运行 lmflow studio，或检查地址/防火墙设置"
-    );
+    throw new Error(await diagnoseNetworkError(url));
   }
 
   let data = null;

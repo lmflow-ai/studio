@@ -90,7 +90,7 @@
     {
       "key": "refine_radius",
       "type": "range",
-      "label": "GuidedFilter 精修半径",
+      "label": "发丝引导滤波半径",
       "min": 1,
       "max": 10,
       "step": 1,

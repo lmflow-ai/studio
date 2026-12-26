@@ -1,0 +1,112 @@
+{
+  "slug": "video-transcode",
+  "order": 5,
+  "name": "视频编解码转码 PPL",
+  "shortName": "视频转码",
+  "category": "video",
+  "categoryLabel": "视频",
+  "featured": false,
+  "runtimeBadge": "本机引擎 · 即开即跑",
+  "runtimeTone": "amber",
+  "runtimes": [
+    "backend"
+  ],
+  "defaultRuntime": "backend",
+  "nodeCountLabel": "4 节点 · 视频",
+  "supportsMaskView": false,
+  "defaultSample": null,
+  "summary": "连接本机 lmflow studio 与内置视频插件即可直接运行：读取视频流、解码帧、按目标编码格式重编码并封装 MP4 回传播放。",
+  "heroTitle": "视频编解码转码管线",
+  "heroDesc": "基于 LMFlow 官方视频插件（VideoFileRead → VideoDecode → VideoEncode → VideoFileWrite），连接本机 lmflow studio 引擎后可直接上传 MP4 实时转码并在页面流式回放成品。",
+  "cliExample": "lmflow run pipelines/video-transcode/graph.yaml -- input=clip.mp4 output=transcoded.mp4",
+  "defaults": {
+    "input_format": "h264",
+    "output_format": "h264"
+  },
+  "controls": [
+    {
+      "key": "input_format",
+      "type": "chips",
+      "label": "输入视频编码",
+      "options": [
+        {
+          "value": "h264",
+          "label": "H.264 / AVC"
+        },
+        {
+          "value": "h265",
+          "label": "H.265 / HEVC"
+        }
+      ]
+    },
+    {
+      "key": "output_format",
+      "type": "chips",
+      "label": "输出视频编码 (MP4)",
+      "options": [
+        {
+          "value": "h264",
+          "label": "H.264（通用播放）"
+        },
+        {
+          "value": "h265",
+          "label": "H.265（高压缩率）"
+        }
+      ]
+    }
+  ],
+  "dag": {
+    "summary": "原生后端视频管线 · VideoFileRead → VideoDecode → VideoEncode → VideoFileWrite",
+    "nodes": [
+      {
+        "id": "read",
+        "title": "读取视频文件",
+        "kernel": "VideoFileRead",
+        "kind": "io",
+        "x": 20,
+        "y": 50
+      },
+      {
+        "id": "decode",
+        "title": "视频逐帧解码",
+        "kernel": "VideoDecode",
+        "kind": "lmflow",
+        "x": 214,
+        "y": 50
+      },
+      {
+        "id": "encode",
+        "title": "重编码 MP4",
+        "kernel": "VideoEncode",
+        "kind": "lmflow",
+        "x": 408,
+        "y": 50
+      },
+      {
+        "id": "write",
+        "title": "写入输出视频",
+        "kernel": "VideoFileWrite",
+        "kind": "io",
+        "x": 602,
+        "y": 50
+      }
+    ],
+    "edges": [
+      {
+        "from": "read",
+        "to": "decode",
+        "port": "raw_bytes"
+      },
+      {
+        "from": "decode",
+        "to": "encode",
+        "port": "frame"
+      },
+      {
+        "from": "encode",
+        "to": "write",
+        "port": "out_bytes"
+      }
+    ]
+  }
+}

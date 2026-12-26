@@ -381,6 +381,68 @@ async function renderCardThumbnail(canvas, ppl) {
   if (ppl.category === "video") {
     ctx.fillStyle = "#0f1522";
     ctx.fillRect(0, 0, w, h);
+    if (ppl.slug === "video-transcode") {
+      // Sleek codec transcoding filmstrip visual
+      const bg = ctx.createLinearGradient(0, 0, w, h);
+      bg.addColorStop(0, "#0b1220");
+      bg.addColorStop(1, "#172554");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+      // Sprocket tracks top & bottom
+      ctx.fillStyle = "rgba(148,163,184,0.16)";
+      for (let x = 14; x < w - 14; x += 26) {
+        ctx.fillRect(x, 8, 14, 7);
+        ctx.fillRect(x, h - 15, 14, 7);
+      }
+      const leftGrad = ctx.createLinearGradient(18, 28, 178, h - 28);
+      leftGrad.addColorStop(0, "#1d4ed8");
+      leftGrad.addColorStop(1, "#0891b2");
+      ctx.fillStyle = leftGrad;
+      ctx.fillRect(18, 28, 156, h - 56);
+      const rightGrad = ctx.createLinearGradient(w - 174, 28, w - 18, h - 28);
+      rightGrad.addColorStop(0, "#7c3aed");
+      rightGrad.addColorStop(1, "#0ea5e9");
+      ctx.fillStyle = rightGrad;
+      ctx.fillRect(w - 174, 28, 156, h - 56);
+
+      ctx.strokeStyle = "rgba(255,255,255,0.22)";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(18, 28, 156, h - 56);
+      ctx.strokeRect(w - 174, 28, 156, h - 56);
+
+      ctx.fillStyle = "rgba(255,255,255,0.92)";
+      ctx.font = "700 16px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("H.264", 96, h / 2 - 4);
+      ctx.font = "500 11px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(226,232,240,0.8)";
+      ctx.fillText("VideoDecode", 96, h / 2 + 16);
+
+      ctx.fillStyle = "rgba(255,255,255,0.95)";
+      ctx.font = "700 16px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillText("MP4 / HEVC", w - 96, h / 2 - 4);
+      ctx.font = "500 11px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(226,232,240,0.85)";
+      ctx.fillText("VideoEncode", w - 96, h / 2 + 16);
+      ctx.textAlign = "start";
+
+      // Center play/convert badge
+      ctx.fillStyle = "rgba(15,23,42,0.92)";
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.moveTo(w / 2 - 7, h / 2 - 11);
+      ctx.lineTo(w / 2 - 7, h / 2 + 11);
+      ctx.lineTo(w / 2 + 12, h / 2);
+      ctx.closePath();
+      ctx.fill();
+      return;
+    }
     const sample = renderSampleCanvas("portrait", 140, 140);
     const fw = Math.floor((w - 32) / 3);
     for (let i = 0; i < 3; i++) {
@@ -527,7 +589,7 @@ function renderGallery() {
           <span>${displayPath}</span>
           <em class="copy-hint">复制</em>
         </button>
-        <a class="card-open-btn" href="${href}" data-open="${ppl.slug}">${ppl.category === "video" ? "查看 CLI →" : "打开 PPL →"}</a>
+        <a class="card-open-btn" href="${href}" data-open="${ppl.slug}">打开 PPL →</a>
       </div>
     `;
     grid.appendChild(card);

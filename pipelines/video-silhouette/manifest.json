@@ -1,6 +1,6 @@
 {
   "slug": "video-silhouette",
-  "order": 5,
+  "order": 6,
   "name": "视频发丝剪影 PPL",
   "shortName": "视频发丝剪影",
   "category": "video",
@@ -12,26 +12,40 @@
     "backend"
   ],
   "defaultRuntime": "backend",
-  "nodeCountLabel": "5 节点 · 视频",
+  "nodeCountLabel": "7 节点 · 视频",
   "supportsMaskView": false,
   "defaultSample": null,
-  "summary": "在终端运行 lmflow studio 连接本机或远程 GPU 引擎，支持整段视频逐帧抠像、发丝精修与重编码。",
+  "summary": "结合官方视频编解码插件与人像抠像算子，连接本机或远程 GPU 引擎完成整段视频逐帧抠像、发丝精修与剪影重编码。",
   "heroTitle": "视频逐帧发丝剪影管线",
-  "heroDesc": "连接本机或远程 GPU 服务器上的 lmflow studio 引擎后，可直接上传视频在页面内实时追踪进度并回放剪影成品。",
-  "cliExample": "lmflow run pipelines/video-silhouette/graph.yaml -- input=clip.mp4 output=silhouette.mp4 fps=30",
+  "heroDesc": "基于官方视频插件（VideoFileRead / VideoDecode / VideoEncode / VideoFileWrite）串联人像抠像与发丝剪影算子，需在引擎侧加载人像抠像算子插件后运行。",
+  "cliExample": "lmflow run pipelines/video-silhouette/graph.yaml -- input=clip.mp4 output=silhouette.mp4",
   "defaults": {
     "model": "modnet_fp32",
+    "codec": "h264",
     "bg_preset": "sunset",
     "fg_color": "#090b10",
-    "fps": 30,
-    "refine_radius": 4,
-    "crf": 18
+    "refine_radius": 4
   },
   "controls": [
     {
       "key": "model",
       "type": "model",
       "label": "抠像模型"
+    },
+    {
+      "key": "codec",
+      "type": "chips",
+      "label": "视频编解码格式",
+      "options": [
+        {
+          "value": "h264",
+          "label": "H.264 / AVC"
+        },
+        {
+          "value": "h265",
+          "label": "H.265 / HEVC"
+        }
+      ]
     },
     {
       "key": "bg_preset",
@@ -69,15 +83,6 @@
       ]
     },
     {
-      "key": "fps",
-      "type": "range",
-      "label": "输出帧率 (FPS)",
-      "min": 15,
-      "max": 60,
-      "step": 5,
-      "unit": "fps"
-    },
-    {
       "key": "refine_radius",
       "type": "range",
       "label": "发丝引导滤波半径",
@@ -85,26 +90,25 @@
       "max": 10,
       "step": 1,
       "unit": "px"
-    },
-    {
-      "key": "crf",
-      "type": "range",
-      "label": "H.264 编码画质 (CRF)",
-      "min": 14,
-      "max": 28,
-      "step": 1,
-      "unit": ""
     }
   ],
   "dag": {
-    "summary": "原生后端视频流 · VideoDecode → HumanMatting → GuidedRefine → Silhouette → VideoEncode",
+    "summary": "原生后端视频流 · VideoFileRead → VideoDecode → HumanMatting → MaskRefine → Silhouette → VideoEncode → VideoFileWrite",
     "nodes": [
       {
-        "id": "decode",
-        "title": "视频抽帧",
-        "kernel": "FfmpegVideoDecode",
+        "id": "read",
+        "title": "读取视频",
+        "kernel": "VideoFileRead",
         "kind": "io",
-        "x": 14,
+        "x": 12,
+        "y": 50
+      },
+      {
+        "id": "decode",
+        "title": "视频解码",
+        "kernel": "VideoDecode",
+        "kind": "io",
+        "x": 176,
         "y": 50
       },
       {
@@ -112,7 +116,7 @@
         "title": "AI 人像抠像",
         "kernel": "HumanMattingKernel",
         "kind": "onnx",
-        "x": 188,
+        "x": 340,
         "y": 50
       },
       {
@@ -120,7 +124,7 @@
         "title": "发丝引导滤波",
         "kernel": "MaskRefineKernel",
         "kind": "lmflow",
-        "x": 368,
+        "x": 504,
         "y": 50
       },
       {
@@ -128,19 +132,32 @@
         "title": "剪影渲染",
         "kernel": "BlackSilhouetteKernel",
         "kind": "lmflow",
-        "x": 544,
+        "x": 668,
         "y": 50
       },
       {
         "id": "encode",
         "title": "视频重编码",
-        "kernel": "FfmpegVideoEncode",
+        "kernel": "VideoEncode",
         "kind": "io",
-        "x": 716,
+        "x": 832,
+        "y": 50
+      },
+      {
+        "id": "write",
+        "title": "写入视频",
+        "kernel": "VideoFileWrite",
+        "kind": "io",
+        "x": 996,
         "y": 50
       }
     ],
     "edges": [
+      {
+        "from": "read",
+        "to": "decode",
+        "port": "raw_bytes"
+      },
       {
         "from": "decode",
         "to": "matte",
@@ -160,6 +177,11 @@
         "from": "sil",
         "to": "encode",
         "port": "out_frame"
+      },
+      {
+        "from": "encode",
+        "to": "write",
+        "port": "out_bytes"
       }
     ]
   }

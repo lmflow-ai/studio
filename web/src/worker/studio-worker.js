@@ -378,8 +378,8 @@ self.onmessage = async (event) => {
             nodeStats: stats,
             dot: res.dot,
             steps: res.steps,
-            engineLabel: "LMFlow WASM",
-            ep: "Rust WASM",
+            engineLabel: "LMFlow-AI · 本地就绪",
+            ep: "本地加速",
             abiVersion: meta.lmflowAbiVersion,
           },
         },
@@ -406,7 +406,7 @@ self.onmessage = async (event) => {
           progress: true,
           nodeId: "pre",
           done: false,
-          stage: `Stage 1/3 · LMFlow WASM 图像归一化 (${dims.width}×${dims.height})…`,
+          stage: `Stage 1/3 · LMFlow-AI 图像预处理 (${dims.width}×${dims.height})…`,
         });
 
         const preYaml = buildPreprocessYaml(modelSpec, dims.width, dims.height);
@@ -422,7 +422,7 @@ self.onmessage = async (event) => {
           nodeId: "pre",
           done: true,
           ms: preMs,
-          stage: `Stage 2/3 · 准备 ${modelSpec.label} ONNX 模型…`,
+          stage: `Stage 2/3 · 准备 ${modelSpec.label} 抠像模型…`,
         });
 
         // Stage 2: ONNX Runtime Web inference (WebGPU or WASM SIMD)
@@ -498,7 +498,7 @@ self.onmessage = async (event) => {
           done: true,
           ms: onnxMs,
           ep,
-          stage: `Stage 3/3 · LMFlow WASM GuidedFilter 发丝精修与合成…`,
+          stage: `Stage 3/3 · LMFlow-AI 发丝边缘精修与合成…`,
         });
       } else {
         self.postMessage({
@@ -506,7 +506,7 @@ self.onmessage = async (event) => {
           progress: true,
           nodeId: "refine",
           done: false,
-          stage: `复用 AI 抠像蒙版缓存 · LMFlow WASM 实时精修合成…`,
+          stage: `复用 AI 抠像蒙版缓存 · LMFlow-AI 实时精修合成…`,
         });
       }
 
@@ -548,7 +548,7 @@ self.onmessage = async (event) => {
             nodeStats: postParsed.stats,
             dot: postRes.dot,
             steps: postRes.steps,
-            engineLabel: `LMFlow WASM + ${cachedMatte.ep}`,
+            engineLabel: `LMFlow-AI · ${cachedMatte.ep}`,
             ep: cachedMatte.ep,
             cacheHit,
             cachedModels,
