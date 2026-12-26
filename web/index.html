@@ -2,7 +2,8 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#07090e" />
     <title>LMFlow Studio — 预制算子管线广场</title>
     <meta
       name="description"
@@ -19,7 +20,7 @@
          VIEW 1: STUDIO GALLERY (/studio/)
          ========================================================== -->
     <div id="galleryView" class="view-root hidden">
-      <header class="topbar">
+      <header class="topbar gallery-topbar">
         <a id="galleryBrandLink" class="brand" href="./">
           <span class="brand-mark" aria-hidden="true">
             <img src="/favicon.svg" alt="" width="32" height="32" />
@@ -44,6 +45,7 @@
           <button class="runtime-pill" id="galleryRuntimeBtn" type="button" title="查看 LMFlow WASM 引擎与 ONNX 模型缓存状态">
             <span class="status-dot"></span>
             <span class="runtime-label">初始化 WASM…</span>
+            <span class="runtime-label-short">WASM…</span>
           </button>
         </div>
       </header>
@@ -83,19 +85,23 @@
     <div id="pplView" class="view-root hidden">
       <header class="topbar ppl-topbar">
         <div class="ppl-nav-left">
-          <a id="backToGalleryBtn" class="btn-ghost btn-back" href="./">
+          <a id="backToGalleryBtn" class="btn-ghost btn-back" href="./" aria-label="返回 Studio 广场">
             <span aria-hidden="true">←</span>
-            <span>Studio 广场</span>
+            <span class="back-label">Studio 广场</span>
           </a>
           <h1 id="pplTitle" class="ppl-page-title">发丝级 AI 剪影</h1>
           <span id="pplRouteBadge" class="route-pill">/studio/silhouette</span>
         </div>
 
         <div class="topbar-right">
-          <button class="btn-share-top" id="copyCleanShareBtn" type="button">复制分享链接</button>
+          <button class="btn-share-top" id="copyCleanShareBtn" type="button" aria-label="复制分享链接">
+            <span class="share-label-full">复制分享链接</span>
+            <span class="share-label-short">分享</span>
+          </button>
           <button class="runtime-pill runtime-clickable" id="pplRuntimeBtn" type="button" title="查看 LMFlow WASM 引擎与 ONNX 模型缓存">
             <span class="status-dot" id="pplRuntimeDot"></span>
             <span class="runtime-label" id="pplRuntimeLabel">初始化 WASM…</span>
+            <span class="runtime-label-short" id="pplRuntimeLabelShort">WASM…</span>
             <span class="caret" aria-hidden="true">▾</span>
           </button>
         </div>
@@ -110,14 +116,20 @@
               <div class="sample-strip">
                 <span class="strip-label">内置样例：</span>
                 <div class="sample-pills" id="samplePills"></div>
-                <button class="btn-upload-inline" id="uploadTriggerBtn" type="button">+ 拖入 / 选择本地图片</button>
-                <input id="fileInput" type="file" accept="image/*" hidden />
               </div>
 
-              <div class="view-segmented" id="viewSegmented" role="tablist">
-                <button class="seg-btn active" data-view="compare" type="button">对比</button>
-                <button class="seg-btn" data-view="result" type="button">结果</button>
-                <button class="seg-btn" data-view="alpha" id="alphaViewBtn" type="button">Alpha</button>
+              <div class="stage-actions-row">
+                <button class="btn-upload-inline" id="uploadTriggerBtn" type="button">
+                  <span class="upload-label-full">+ 拖入 / 选择本地图片</span>
+                  <span class="upload-label-short">+ 上传图片</span>
+                </button>
+                <input id="fileInput" type="file" accept="image/*" hidden />
+
+                <div class="view-segmented" id="viewSegmented" role="tablist">
+                  <button class="seg-btn active" data-view="compare" type="button">对比</button>
+                  <button class="seg-btn" data-view="result" type="button">结果</button>
+                  <button class="seg-btn" data-view="alpha" id="alphaViewBtn" type="button">Alpha</button>
+                </div>
               </div>
             </div>
 

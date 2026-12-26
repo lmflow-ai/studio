@@ -41,7 +41,7 @@ const state = {
   doneNodeIds: new Set(),
   activeNodeId: null,
   inspectorTab: "dag",
-  inspectorCollapsed: false,
+  inspectorCollapsed: typeof window !== "undefined" && window.matchMedia("(max-width: 768px)").matches,
   running: false,
   runToken: 0,
   awaitingModelDownload: false,
@@ -86,14 +86,18 @@ function isModelCached(modelId) {
 function updateRuntimeBadgeUi() {
   const info = getStudioRuntimeInfo();
   let label = "初始化 WASM…";
+  let shortLabel = "WASM…";
   if (info.ready) {
     const abi = info.lmflowAbiVersion ? `ABI v${info.lmflowAbiVersion}` : "WASM";
     if (state.lastRunMeta?.engineLabel && state.activeSlug) {
       label = state.lastRunMeta.engineLabel;
+      shortLabel = state.lastRunMeta.ep && state.lastRunMeta.ep.includes("WebGPU") ? "WebGPU" : "WASM";
     } else if (info.webgpuAvailable) {
       label = `LMFlow WASM · WebGPU (${abi})`;
+      shortLabel = "WebGPU";
     } else {
       label = `LMFlow WASM · ${abi}`;
+      shortLabel = "WASM";
     }
   }
   for (const [btnId, lblId] of [
@@ -104,6 +108,8 @@ function updateRuntimeBadgeUi() {
     if (!btn) continue;
     const lEl = lblId ? $(lblId) : btn.querySelector(".runtime-label");
     if (lEl) lEl.textContent = label;
+    const sEl = btn.querySelector(".runtime-label-short");
+    if (sEl) sEl.textContent = shortLabel;
   }
   if ($("statKernels") && info.kernels?.length) {
     $("statKernels").textContent = String(info.kernels.length);
@@ -192,6 +198,8 @@ function syncRouteView(slug, searchOverride = null) {
   state.activeSlug = slug;
   state.lastRunMeta = null;
   const ppl = slug ? getPipelineBySlug(slug) : null;
+
+  window.scrollTo(0, 0);
 
   if (!ppl) {
     document.title = "LMFlow Studio — 预制算子管线广场";
@@ -589,6 +597,9 @@ function drawBeforeCanvas(src) {
   c.width = src.width;
   c.height = src.height;
   c.getContext("2d").drawImage(src, 0, 0);
+  if (src.width > 0 && src.height > 0) {
+    $("compareFrame").style.setProperty("--img-ratio", String(src.width / src.height));
+  }
   $("beforeTag").textContent = `原图 · ${src.width}×${src.height}`;
   $("stageMeta").textContent = `${state.sourceLabel} · ${src.width}×${src.height}`;
 }
@@ -978,6 +989,7 @@ function wireEvents() {
   });
 
   let dragging = false;
+  let touchTapStart = null;
   const updateSlider = (clientX) => {
     const rect = $("compareFrame").getBoundingClientRect();
     if (!rect.width) return;
@@ -985,16 +997,39 @@ function wireEvents() {
     syncCompareClip();
   };
   $("splitLine").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
     dragging = true;
-    $("splitLine").setPointerCapture(e.pointerId);
+    touchTapStart = null;
+    try {
+      $("splitLine").setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic pointer capture errors
+    }
     updateSlider(e.clientX);
+  });
+  $("compareFrame").addEventListener("pointerdown", (e) => {
+    if (state.viewMode !== "compare" || e.target.closest("#splitLine")) return;
+    if (e.pointerType === "mouse") {
+      e.preventDefault();
+      dragging = true;
+      updateSlider(e.clientX);
+    } else {
+      touchTapStart = { x: e.clientX, y: e.clientY };
+    }
   });
   window.addEventListener("pointermove", (e) => {
     if (dragging) updateSlider(e.clientX);
   });
-  window.addEventListener("pointerup", () => {
+  const endSliderDrag = (e) => {
+    if (!dragging && touchTapStart && state.viewMode === "compare" && e.type === "pointerup") {
+      const dist = Math.hypot(e.clientX - touchTapStart.x, e.clientY - touchTapStart.y);
+      if (dist < 10) updateSlider(e.clientX);
+    }
     dragging = false;
-  });
+    touchTapStart = null;
+  };
+  window.addEventListener("pointerup", endSliderDrag);
+  window.addEventListener("pointercancel", endSliderDrag);
 
   $("viewSegmented").addEventListener("click", (e) => {
     const btn = e.target.closest(".seg-btn");
@@ -1057,6 +1092,11 @@ function wireEvents() {
   });
 
   // Inspector drawer tabs & collapse
+  const syncInspectorCollapsedUi = () => {
+    $("inspectorDrawer").classList.toggle("collapsed", state.inspectorCollapsed);
+    $("toggleInspectorText").textContent = state.inspectorCollapsed ? "展开面板" : "收起面板";
+    $("toggleInspectorArrow").textContent = state.inspectorCollapsed ? "▴" : "▾";
+  };
   document.querySelectorAll(".insp-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.inspectorTab = btn.dataset.tab;
@@ -1064,13 +1104,16 @@ function wireEvents() {
       $("tabDag").classList.toggle("hidden", state.inspectorTab !== "dag");
       $("tabYaml").classList.toggle("hidden", state.inspectorTab !== "yaml");
       $("tabTiming").classList.toggle("hidden", state.inspectorTab !== "timing");
+      if (state.inspectorCollapsed) {
+        state.inspectorCollapsed = false;
+        syncInspectorCollapsedUi();
+      }
     });
   });
+  syncInspectorCollapsedUi();
   $("toggleInspectorBtn").addEventListener("click", () => {
     state.inspectorCollapsed = !state.inspectorCollapsed;
-    $("inspectorDrawer").classList.toggle("collapsed", state.inspectorCollapsed);
-    $("toggleInspectorText").textContent = state.inspectorCollapsed ? "展开面板" : "收起面板";
-    $("toggleInspectorArrow").textContent = state.inspectorCollapsed ? "▴" : "▾";
+    syncInspectorCollapsedUi();
   });
   $("copyYamlBtn").addEventListener("click", () => {
     copyText($("yamlCode").textContent, "已复制 Graph YAML");
