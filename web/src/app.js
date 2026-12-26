@@ -125,7 +125,7 @@ function updateRuntimeBadgeUi() {
       shortLabel = state.lastRunMeta.ep === "硬件加速" ? "硬件加速" : "已就绪";
     } else if (info.webgpuAvailable) {
       label = "LMFlow-AI · 硬件加速";
-      shortLabel = "已就绪";
+      shortLabel = "硬件加速";
     } else {
       label = "LMFlow-AI · 本地就绪";
       shortLabel = "已就绪";
@@ -228,7 +228,7 @@ function renderRuntimeModal() {
     ? "LMFlow-AI 引擎已就绪"
     : "正在准备本地引擎…";
   $("rtOrtBackend").textContent = info.webgpuAvailable
-    ? "硬件加速可用"
+    ? "硬件加速可用（AI 与图像算子）"
     : "本地高速模式";
 
   renderRemoteEngineSection();
@@ -922,6 +922,7 @@ function renderControls() {
         const cached = isModelCached(mKey);
         const b = document.createElement("button");
         b.type = "button";
+        b.dataset.model = mKey;
         b.className = "model-card" + (val === mKey ? " active" : "");
         b.innerHTML = `
           <div class="model-card-head">

@@ -66,7 +66,7 @@ export function hydrateYaml(ppl, params, extra = {}) {
     height: extra.height ?? 0,
     auto_normalize: extra.auto_normalize ?? Boolean(modelSpec?.autoNormalize),
   };
-  return tpl.replace(/{{s*([a-zA-Z0-9_]+)s*}}/g, (_, key) => {
+  return tpl.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
     if (extra[key] !== undefined) return String(extra[key]);
     if (params?.[key] !== undefined) return String(params[key]);
     if (ppl.defaults?.[key] !== undefined) return String(ppl.defaults[key]);

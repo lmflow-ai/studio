@@ -62,9 +62,21 @@ function callWorker(payload, transfers = [], onProgress = null) {
   });
 }
 
+function detectWebGpuMode() {
+  try {
+    const sp = new URLSearchParams(window.location.search);
+    const v = (sp.get("webgpu") || "").toLowerCase();
+    if (v === "force" || v === "off") return v;
+  } catch {
+    // ignore
+  }
+  return "auto";
+}
+
 export async function initStudioEngine() {
   if (!initPromise) {
-    initPromise = callWorker({ type: "init" })
+    const webgpuMode = detectWebGpuMode();
+    initPromise = callWorker({ type: "init", webgpuMode })
       .then((info) => {
         runtimeInfo = { ...runtimeInfo, ...info, ready: true };
         return runtimeInfo;
@@ -139,11 +151,14 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
 
   if (!isAiMatting) {
     const yaml = hydrateYaml(ppl, params, { width, height });
+    const imageKey = computeImageSignature(rgbaCopy, width, height);
     const res = await callWorker(
       {
         type: "run_rgba",
         slug: ppl.slug,
         yaml,
+        params,
+        imageKey,
         rgbaBuffer: rgbaCopy.buffer,
         width,
         height,
@@ -162,6 +177,7 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
       steps: res.steps || 0,
       engineLabel: res.engineLabel || "LMFlow-AI 本地引擎",
       ep: res.ep || "本地加速",
+      postBackend: res.postBackend || "cpu",
       cacheHit: false,
       abiVersion: res.abiVersion,
     };
@@ -182,6 +198,7 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
       slug: ppl.slug,
       modelId,
       imageKey,
+      params,
       postYaml,
       rgbaBuffer: rgbaCopy.buffer,
       width,
@@ -209,6 +226,7 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
     steps: res.steps || 0,
     engineLabel: res.engineLabel || "LMFlow-AI 本地引擎",
     ep: res.ep || "本地加速",
+    postBackend: res.postBackend || "cpu",
     cacheHit: Boolean(res.cacheHit),
     cachedModels: res.cachedModels || runtimeInfo.cachedModels,
     abiVersion: res.abiVersion,

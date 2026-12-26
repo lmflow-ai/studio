@@ -14,6 +14,7 @@ import initWasm, {
 } from "../wasm-pkg/lmflow_studio_wasm.js";
 import wasmUrl from "../wasm-pkg/lmflow_studio_wasm_bg.wasm?url";
 import { AI_MODELS, computeModelInputDims } from "../models.js";
+import { WebGpuStudioEngine } from "./webgpu-kernels.js";
 
 const MODEL_CACHE_NAME = "lmflow-studio-models-v1";
 const MAX_MATTE_CACHE_ENTRIES = 4;
@@ -21,6 +22,8 @@ const MAX_MATTE_CACHE_ENTRIES = 4;
 let wasmReadyPromise = null;
 let studioMeta = null;
 let ortModulePromise = null;
+let webgpuMode = "auto";
+const webgpuEngine = new WebGpuStudioEngine();
 
 /** @type {Map<string, { session: any, ep: string, inputName: string, outputName: string }>} */
 const sessionCache = new Map();
@@ -65,6 +68,7 @@ async function ensureOrt() {
       const ort = await import("onnxruntime-web/webgpu");
       // Keep wasmPaths unset so ort.webgpu.bundle.min.mjs uses its inlined JS glue
       // and Vite's single hashed ort-wasm-simd-threaded.asyncify-*.wasm asset.
+      ort.env.logLevel = "error";
       ort.env.wasm.numThreads = 1;
       ort.env.wasm.proxy = false;
       return ort;
@@ -202,9 +206,8 @@ async function fetchModelWithProgress(modelSpec, onProgress) {
 
 async function canUseWebGpu() {
   try {
-    if (!self.navigator?.gpu) return false;
-    const adapter = await self.navigator.gpu.requestAdapter();
-    return Boolean(adapter);
+    const res = await webgpuEngine.init(webgpuMode);
+    return Boolean(res?.available);
   } catch {
     return false;
   }
@@ -225,7 +228,8 @@ async function getOrCreateSession(modelId, onProgress) {
       fetchModelWithProgress(modelSpec, onProgress),
     ]);
 
-    const tryGpu = Boolean(modelSpec.preferWebGpu) && (await canUseWebGpu());
+    const gpuReady = await canUseWebGpu();
+    const tryGpu = Boolean(modelSpec.preferWebGpu) && gpuReady && (!modelSpec.requiresShaderF16 || webgpuEngine.hasF16);
     let session = null;
     let ep = "本地加速";
 
@@ -326,9 +330,12 @@ self.onmessage = async (event) => {
 
   try {
     if (type === "init") {
-      const [meta, webgpuAvailable, cachedModels] = await Promise.all([
+      if (msg.webgpuMode === "force" || msg.webgpuMode === "off" || msg.webgpuMode === "auto") {
+        webgpuMode = msg.webgpuMode;
+      }
+      const [meta, gpuInfo, cachedModels] = await Promise.all([
         ensureWasm(),
-        canUseWebGpu(),
+        webgpuEngine.init(webgpuMode),
         listCachedModelIds(),
       ]);
       self.postMessage({
@@ -336,7 +343,8 @@ self.onmessage = async (event) => {
         ok: true,
         result: {
           ...meta,
-          webgpuAvailable,
+          webgpuAvailable: Boolean(gpuInfo?.available),
+          webgpuInfo: gpuInfo || { available: false },
           cachedModels,
         },
       });
@@ -356,11 +364,50 @@ self.onmessage = async (event) => {
     if (type === "run_rgba") {
       const meta = await ensureWasm();
       const rgba = new Uint8Array(msg.rgbaBuffer);
+      const tryGpuCartoon = msg.slug === "cartoon" && (await canUseWebGpu());
+
       self.postMessage({
         id,
         progress: true,
-        stage: "正在通过 LMFlow-AI 引擎处理图像…",
+        stage: tryGpuCartoon
+          ? "正在通过 LMFlow-AI 硬件加速处理图像…"
+          : "正在通过 LMFlow-AI 引擎处理图像…",
       });
+
+      if (tryGpuCartoon) {
+        try {
+          const gpuRes = await webgpuEngine.runCartoon(
+            rgba,
+            msg.width,
+            msg.height,
+            msg.params || {},
+            msg.imageKey || null
+          );
+          self.postMessage(
+            {
+              id,
+              ok: true,
+              result: {
+                rgbaBuffer: gpuRes.rgba.buffer,
+                width: gpuRes.width,
+                height: gpuRes.height,
+                timings: gpuRes.timings,
+                nodeStats: gpuRes.nodeStats,
+                dot: "",
+                steps: gpuRes.steps,
+                engineLabel: "LMFlow-AI · 硬件加速",
+                ep: "硬件加速",
+                postBackend: "webgpu",
+                abiVersion: meta.lmflowAbiVersion,
+              },
+            },
+            [gpuRes.rgba.buffer]
+          );
+          return;
+        } catch (gpuErr) {
+          console.warn("[studio-worker] WebGPU cartoon compute failed, falling back to CPU:", gpuErr);
+        }
+      }
 
       const res = run_rgba_graph(msg.yaml, rgba, msg.width, msg.height);
       const outRgba = new Uint8Array(res.rgba);
@@ -380,6 +427,7 @@ self.onmessage = async (event) => {
             steps: res.steps,
             engineLabel: "LMFlow-AI · 本地就绪",
             ep: "本地加速",
+            postBackend: "cpu",
             abiVersion: meta.lmflowAbiVersion,
           },
         },
@@ -425,7 +473,7 @@ self.onmessage = async (event) => {
           stage: `Stage 2/3 · 准备 ${modelSpec.label} 抠像模型…`,
         });
 
-        // Stage 2: ONNX Runtime Web inference (WebGPU or WASM SIMD)
+        // Stage 2: AI matting inference (WebGPU when supported, automatic CPU fallback)
         self.postMessage({
           id,
           progress: true,
@@ -434,7 +482,7 @@ self.onmessage = async (event) => {
           stage: `Stage 2/3 · 加载 ${modelSpec.label}…`,
         });
 
-        const { session, ep, inputName, outputName } = await getOrCreateSession(modelId, (evt) => {
+        let sessEntry = await getOrCreateSession(modelId, (evt) => {
           self.postMessage({
             id,
             progress: true,
@@ -449,14 +497,41 @@ self.onmessage = async (event) => {
           progress: true,
           nodeId: "onnx",
           done: false,
-          stage: `Stage 2/3 · 正在运行 ${modelSpec.label} 抠像推理 (${ep})…`,
+          stage: `Stage 2/3 · 正在运行 ${modelSpec.label} 抠像推理 (${sessEntry.ep})…`,
         });
 
         const ort = await ensureOrt();
-        const t0 = performance.now();
-        const inputTensor = new ort.Tensor("float32", inputTensorData, inputShape);
-        const outputs = await session.run({ [inputName]: inputTensor });
-        const outTensor = outputs[outputName];
+        let t0 = performance.now();
+        let inputTensor = new ort.Tensor("float32", inputTensorData, inputShape);
+        let outputs;
+        try {
+          outputs = await sessEntry.session.run({ [sessEntry.inputName]: inputTensor });
+        } catch (runErr) {
+          if (sessEntry.ep === "硬件加速") {
+            console.warn("[studio-worker] WebGPU model run failed, falling back to CPU:", runErr);
+            inputTensor.dispose?.();
+            sessionCache.delete(modelId);
+            const modelBytes = await fetchModelWithProgress(modelSpec, () => {});
+            const cpuSession = await ort.InferenceSession.create(modelBytes, {
+              executionProviders: ["wasm"],
+              graphOptimizationLevel: "all",
+            });
+            sessEntry = {
+              session: cpuSession,
+              ep: "本地加速",
+              inputName: cpuSession.inputNames[0],
+              outputName: cpuSession.outputNames[0],
+            };
+            sessionCache.set(modelId, sessEntry);
+            t0 = performance.now();
+            inputTensor = new ort.Tensor("float32", inputTensorData, inputShape);
+            outputs = await sessEntry.session.run({ [sessEntry.inputName]: inputTensor });
+          } else {
+            inputTensor.dispose?.();
+            throw runErr;
+          }
+        }
+        const outTensor = outputs[sessEntry.outputName];
         const rawData =
           typeof outTensor.getData === "function" ? await outTensor.getData() : outTensor.data;
         const matte = new Float32Array(rawData.length);
@@ -479,14 +554,30 @@ self.onmessage = async (event) => {
         inputTensor.dispose?.();
         outTensor.dispose?.();
 
+        let matteMinMax = null;
+        if (modelSpec.autoNormalize) {
+          let mn = Infinity;
+          let mx = -Infinity;
+          const plane = Math.min(matte.length, matteW * matteH);
+          for (let i = 0; i < plane; i++) {
+            const v = matte[i];
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+          }
+          const minV = Number.isFinite(mn) ? mn : 0.0;
+          const maxV = Number.isFinite(mx) ? mx : 1.0;
+          matteMinMax = { min: minV, invSpan: 1.0 / Math.max(maxV - minV, 1e-6) };
+        }
+
         const onnxMs = Math.max(0.1, Number((performance.now() - t0).toFixed(2)));
         cachedMatte = {
           matte,
           matteW,
           matteH,
+          matteMinMax,
           preMs,
           onnxMs,
-          ep,
+          ep: sessEntry.ep,
           inputDims: [dims.width, dims.height],
         };
         setMatteCache(cacheKey, cachedMatte);
@@ -497,7 +588,7 @@ self.onmessage = async (event) => {
           nodeId: "onnx",
           done: true,
           ms: onnxMs,
-          ep,
+          ep: sessEntry.ep,
           stage: `Stage 3/3 · LMFlow-AI 发丝边缘精修与合成…`,
         });
       } else {
@@ -510,27 +601,73 @@ self.onmessage = async (event) => {
         });
       }
 
-      // Stage 3: LMFlow Rust WASM postprocess (StudioMatteUpsample -> StudioGuidedRefine -> Compose/Silhouette)
-      const postRes = run_postprocess_graph(
-        msg.postYaml,
-        rgba,
-        msg.width,
-        msg.height,
-        cachedMatte.matte,
-        cachedMatte.matteW,
-        cachedMatte.matteH
-      );
+      // Stage 3: Postprocess (WebGPU compute when available, automatic Rust WASM CPU fallback)
+      let outRgba = null;
+      let outAlpha = null;
+      let postParsed = null;
+      let postDot = "";
+      let postSteps = 3;
+      let postW = msg.width;
+      let postH = msg.height;
+      let postBackend = "cpu";
 
-      const outRgba = new Uint8Array(postRes.rgba);
-      const outAlpha = postRes.alpha ? new Uint8Array(postRes.alpha) : null;
-      const postParsed = parseNodeStats(postRes.nodeStatsJson);
+      if (await canUseWebGpu()) {
+        try {
+          const gpuPost = await webgpuEngine.runMattingPost(
+            msg.slug,
+            rgba,
+            msg.width,
+            msg.height,
+            cachedMatte.matte,
+            cachedMatte.matteW,
+            cachedMatte.matteH,
+            msg.params || {},
+            {
+              imageKey: msg.imageKey,
+              matteCacheKey: cacheKey,
+              autoNormalize: Boolean(modelSpec.autoNormalize),
+              matteMinMax: cachedMatte.matteMinMax,
+            }
+          );
+          outRgba = gpuPost.rgba;
+          outAlpha = gpuPost.alpha;
+          postParsed = { timings: gpuPost.timings, stats: gpuPost.nodeStats };
+          postSteps = gpuPost.steps;
+          postW = gpuPost.width;
+          postH = gpuPost.height;
+          postBackend = "webgpu";
+        } catch (gpuErr) {
+          console.warn("[studio-worker] WebGPU postprocess failed, falling back to CPU:", gpuErr);
+        }
+      }
+
+      if (!outRgba) {
+        const postRes = run_postprocess_graph(
+          msg.postYaml,
+          rgba,
+          msg.width,
+          msg.height,
+          cachedMatte.matte,
+          cachedMatte.matteW,
+          cachedMatte.matteH
+        );
+        outRgba = new Uint8Array(postRes.rgba);
+        outAlpha = postRes.alpha ? new Uint8Array(postRes.alpha) : null;
+        postParsed = parseNodeStats(postRes.nodeStatsJson);
+        postDot = postRes.dot;
+        postSteps = postRes.steps;
+        postW = postRes.width;
+        postH = postRes.height;
+      }
+
       const cachedModels = await listCachedModelIds();
-
       const timings = {
         pre: cacheHit ? 0 : cachedMatte.preMs,
         onnx: cacheHit ? 0 : cachedMatte.onnxMs,
         ...postParsed.timings,
       };
+      const effectiveEp =
+        postBackend === "webgpu" || cachedMatte.ep === "硬件加速" ? "硬件加速" : cachedMatte.ep;
 
       const transfers = [outRgba.buffer];
       if (outAlpha) transfers.push(outAlpha.buffer);
@@ -542,14 +679,15 @@ self.onmessage = async (event) => {
           result: {
             rgbaBuffer: outRgba.buffer,
             alphaBuffer: outAlpha ? outAlpha.buffer : null,
-            width: postRes.width,
-            height: postRes.height,
+            width: postW,
+            height: postH,
             timings,
             nodeStats: postParsed.stats,
-            dot: postRes.dot,
-            steps: postRes.steps,
-            engineLabel: `LMFlow-AI · ${cachedMatte.ep}`,
-            ep: cachedMatte.ep,
+            dot: postDot,
+            steps: postSteps,
+            engineLabel: `LMFlow-AI · ${effectiveEp}`,
+            ep: effectiveEp,
+            postBackend,
             cacheHit,
             cachedModels,
             abiVersion: meta.lmflowAbiVersion,

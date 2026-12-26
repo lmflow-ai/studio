@@ -20,49 +20,89 @@ use crate::buffer::{
     read_rgba,
 };
 
-/// Fast O(1)-per-pixel separable box mean filter over an f32 image of size `w x h`.
+/// Fast O(1)-per-pixel cache-friendly row-major separable box mean filter over `w x h`.
 fn box_mean(src: &[f32], w: usize, h: usize, radius: usize, tmp: &mut [f32], dst: &mut [f32]) {
     if radius == 0 || w == 0 || h == 0 {
         dst.copy_from_slice(src);
         return;
     }
-    let r = radius as isize;
-    let wi = w as isize;
-    let hi = h as isize;
+    let r = radius;
 
-    // Horizontal sliding sum: src -> tmp
+    // Horizontal sliding sum: src -> tmp (100% sequential row access)
     let mut prefix = vec![0.0f64; w + 1];
+    let full_w = (2 * r + 1).min(w);
+    let inv_full_w = 1.0 / full_w as f64;
+    let left_end = r.min(w);
+    let right_start = w.saturating_sub(r);
+
     for y in 0..h {
-        let row = y * w;
+        let row = &src[y * w..(y + 1) * w];
+        let out_row = &mut tmp[y * w..(y + 1) * w];
+        let mut acc = 0.0f64;
         prefix[0] = 0.0;
         for x in 0..w {
-            prefix[x + 1] = prefix[x] + src[row + x] as f64;
+            acc += row[x] as f64;
+            prefix[x + 1] = acc;
         }
-        for x in 0..w {
-            let x0 = (x as isize - r).max(0) as usize;
-            let x1 = (x as isize + r + 1).min(wi) as usize;
-            let count = (x1 - x0) as f64;
-            tmp[row + x] = ((prefix[x1] - prefix[x0]) / count) as f32;
+        if left_end < right_start {
+            for x in 0..left_end {
+                let x1 = (x + r + 1).min(w);
+                out_row[x] = (prefix[x1] / x1 as f64) as f32;
+            }
+            for x in left_end..right_start {
+                out_row[x] = ((prefix[x + r + 1] - prefix[x - r]) * inv_full_w) as f32;
+            }
+            for x in right_start..w {
+                let x0 = x.saturating_sub(r);
+                out_row[x] = ((prefix[w] - prefix[x0]) / (w - x0) as f64) as f32;
+            }
+        } else {
+            for x in 0..w {
+                let x0 = x.saturating_sub(r);
+                let x1 = (x + r + 1).min(w);
+                out_row[x] = ((prefix[x1] - prefix[x0]) / (x1 - x0) as f64) as f32;
+            }
         }
     }
 
-    // Vertical sliding sum: tmp -> dst
-    let mut vprefix = vec![0.0f64; h + 1];
-    for x in 0..w {
-        vprefix[0] = 0.0;
-        for y in 0..h {
-            vprefix[y + 1] = vprefix[y] + tmp[y * w + x] as f64;
+    // Vertical row-major sliding sum: tmp -> dst (zero column-stride cache misses)
+    let mut col_sum = vec![0.0f64; w];
+    let init_end = (r + 1).min(h);
+    for y in 0..init_end {
+        let row = &tmp[y * w..(y + 1) * w];
+        for x in 0..w {
+            col_sum[x] += row[x] as f64;
         }
-        for y in 0..h {
-            let y0 = (y as isize - r).max(0) as usize;
-            let y1 = (y as isize + r + 1).min(hi) as usize;
-            let count = (y1 - y0) as f64;
-            dst[y * w + x] = ((vprefix[y1] - vprefix[y0]) / count) as f32;
+    }
+
+    for y in 0..h {
+        if y > 0 {
+            let add_y = y + r;
+            if add_y < h {
+                let add_row = &tmp[add_y * w..(add_y + 1) * w];
+                for x in 0..w {
+                    col_sum[x] += add_row[x] as f64;
+                }
+            }
+            if y > r {
+                let sub_y = y - r - 1;
+                let sub_row = &tmp[sub_y * w..(sub_y + 1) * w];
+                for x in 0..w {
+                    col_sum[x] -= sub_row[x] as f64;
+                }
+            }
+        }
+        let y0 = y.saturating_sub(r);
+        let y1 = (y + r + 1).min(h);
+        let inv_count = 1.0 / (y1 - y0) as f64;
+        let out_row = &mut dst[y * w..(y + 1) * w];
+        for x in 0..w {
+            out_row[x] = (col_sum[x] * inv_count) as f32;
         }
     }
 }
 
-/// Fast separable Gaussian blur for light hair-edge feathering.
+/// Fast row-major separable Gaussian blur for light hair-edge feathering.
 fn gaussian_blur_f32(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     if sigma < 0.15 || w == 0 || h == 0 {
         return src.to_vec();
@@ -84,27 +124,30 @@ fn gaussian_blur_f32(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     let mut out = vec![0.0f32; w * h];
 
     for y in 0..h {
-        let row = y * w;
+        let row = &src[y * w..(y + 1) * w];
+        let out_row = &mut tmp[y * w..(y + 1) * w];
         for x in 0..w {
             let xi = x as isize;
             let mut acc = 0.0f32;
             for (ki, d) in (-r..=r).enumerate() {
                 let nx = (xi + d).clamp(0, wi - 1) as usize;
-                acc += src[row + nx] * kernel[ki];
+                acc += row[nx] * kernel[ki];
             }
-            tmp[row + x] = acc;
+            out_row[x] = acc;
         }
     }
 
+    // Vertical pass iterated row-major (inner loop over contiguous x) for cache & SIMD efficiency
     for y in 0..h {
         let yi = y as isize;
-        for x in 0..w {
-            let mut acc = 0.0f32;
-            for (ki, d) in (-r..=r).enumerate() {
-                let ny = (yi + d).clamp(0, hi - 1) as usize;
-                acc += tmp[ny * w + x] * kernel[ki];
+        let out_row = &mut out[y * w..(y + 1) * w];
+        for (ki, d) in (-r..=r).enumerate() {
+            let ny = (yi + d).clamp(0, hi - 1) as usize;
+            let wt = kernel[ki];
+            let src_row = &tmp[ny * w..(ny + 1) * w];
+            for x in 0..w {
+                out_row[x] += src_row[x] * wt;
             }
-            out[y * w + x] = acc;
         }
     }
     out
