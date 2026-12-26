@@ -1,0 +1,37 @@
+# LMFlow Studio Preset Pipeline: depth-bokeh (AI Monocular Depth-of-Field)
+# Stage 1: StudioResizeNormalize (ImageNet mean/std, divisible by 14)
+# Stage 2: Depth Anything V2 Small (WebGPU / SIMD) -> raw disparity [1, 1, dh, dw]
+# Stage 3: LMFlow Postprocess Graph (percentile norm + GuidedFilter + 4-layer optical bokeh)
+stats: full
+
+executors:
+  - name: web
+    type: DelegatingExecutor
+
+input_ports: [rgba, matte]
+output_ports: [out, refined_alpha]
+
+nodes:
+  - name: depth_norm
+    kernel: StudioDepthNormalize
+    executor: web
+    input_ports: [rgba, matte]
+    output_ports: [refined_alpha]
+    options:
+      target_width: {{width}}
+      target_height: {{height}}
+      guided_radius: {{guided_radius}}
+      eps: 0.002
+
+  - name: bokeh
+    kernel: StudioDepthBokeh
+    executor: web
+    input_ports: [rgba, refined_alpha]
+    output_ports: [out]
+    options:
+      focus_depth: {{focus_depth}}
+      focus_range: {{focus_range}}
+      aperture: {{aperture}}
+      bokeh_mode: "{{bokeh_mode}}"
+      highlight_boost: {{highlight_boost}}
+      fog_color: "{{fog_color}}"

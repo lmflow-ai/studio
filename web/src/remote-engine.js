@@ -1,3 +1,5 @@
+import { getLang } from "./i18n.js";
+
 const STORAGE_ENDPOINT_KEY = "lmflow_studio_engine_endpoint";
 const STORAGE_TOKEN_KEY = "lmflow_studio_engine_token";
 export const DEFAULT_REMOTE_ENDPOINT = "http://127.0.0.1:8787";
@@ -133,22 +135,23 @@ export async function queryLocalNetworkPermissionState() {
 }
 
 async function diagnoseNetworkError(url) {
+  const en = getLang() === "en";
   const isHttpsPage =
     typeof window !== "undefined" && window.location?.protocol === "https:";
   if (isHttpsPage && isPrivateOrLoopbackUrl(url)) {
     const perm = await queryLocalNetworkPermissionState();
     if (perm === "denied") {
-      return (
-        "浏览器已拦截本地网络访问权限：请点击地址栏左侧的「网站设置 / 权限」图标，" +
-        "允许「本地网络访问 (Local Network Access)」后重新点击连接"
-      );
+      return en
+        ? "Browser blocked Local Network Access: click the site settings icon beside the URL bar, allow Local Network Access, then reconnect."
+        : "浏览器已拦截本地网络访问权限：请点击地址栏左侧的「网站设置 / 权限」图标，允许「本地网络访问 (Local Network Access)」后重新点击连接";
     }
-    return (
-      "无法连接到本机引擎：请确认已在终端运行 lmflow studio；" +
-      "若浏览器弹出「访问本地网络设备」提示请点击允许（Chrome 可在地址栏左侧权限设置中开启）"
-    );
+    return en
+      ? "Cannot reach local engine: ensure `lmflow studio` is running in your terminal and allow the browser Local Network Access prompt."
+      : "无法连接到本机引擎：请确认已在终端运行 lmflow studio；若浏览器弹出「访问本地网络设备」提示请点击允许（Chrome 可在地址栏左侧权限设置中开启）";
   }
-  return "无法连接到引擎地址，请确认已在终端运行 lmflow studio，或检查地址/防火墙设置";
+  return en
+    ? "Cannot reach engine endpoint. Ensure `lmflow studio` is running or check URL / firewall settings."
+    : "无法连接到引擎地址，请确认已在终端运行 lmflow studio，或检查地址/防火墙设置";
 }
 
 async function fetchJson(url, opts = {}) {
@@ -355,6 +358,30 @@ export async function fetchRemoteJob(jobId) {
     mode: "cors",
     headers: authHeaders(),
   });
+}
+
+export async function fetchRemoteJobTrace(jobId) {
+  return fetchJson(
+    buildRemoteUrl("/v1/jobs/" + encodeURIComponent(jobId) + "/trace"),
+    {
+      method: "GET",
+      mode: "cors",
+      headers: authHeaders(),
+    }
+  );
+}
+
+export async function fetchRemoteJobDiagDot(jobId) {
+  const resp = await fetch(
+    buildRemoteUrl("/v1/jobs/" + encodeURIComponent(jobId) + "/diag-dot"),
+    {
+      method: "GET",
+      mode: "cors",
+      headers: authHeaders(),
+    }
+  );
+  if (!resp.ok) throw new Error("Failed to fetch diag-dot (HTTP " + resp.status + ")");
+  return resp.text();
 }
 
 export async function cancelRemoteJob(jobId) {

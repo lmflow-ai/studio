@@ -1,5 +1,5 @@
 /**
- * Main-thread client for the LMFlow Studio Web Worker (Rust LMFlow WASM + ONNX Runtime Web).
+ * Main-thread client for the LMFlow Studio Web Worker (LMFlow local engine + GPU compute + AI models).
  */
 
 import { AI_MODELS, hydrateYaml } from "./pipelines.js";
@@ -134,24 +134,181 @@ function alphaToMaskCanvas(alphaBytes, width, height) {
 }
 
 /**
- * Execute a real LMFlow Studio preset pipeline inside the Web Worker.
- * - pixelate / cartoon: 100% pure-Rust LMFlow YAML graph in WASM
- * - matting / silhouette: Rust preprocess -> ONNX Runtime Web -> Rust GuidedFilter postprocess
+ * Scientific perceptual depth colormap (deep indigo far -> teal mid -> warm gold/coral near).
  */
-export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () => {}) {
+function depthToHeatmapCanvas(depthBytes, width, height) {
+  const stops = [
+    [18, 22, 68],
+    [32, 92, 168],
+    [34, 184, 184],
+    [164, 224, 102],
+    [250, 178, 52],
+    [239, 68, 68],
+  ];
+  const segs = stops.length - 1;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < depthBytes.length; i++) {
+    const t = (depthBytes[i] / 255) * segs;
+    const idx = Math.min(segs - 1, Math.floor(t));
+    const f = t - idx;
+    const a = stops[idx];
+    const b = stops[idx + 1];
+    const p = i * 4;
+    rgba[p] = Math.round(a[0] + (b[0] - a[0]) * f);
+    rgba[p + 1] = Math.round(a[1] + (b[1] - a[1]) * f);
+    rgba[p + 2] = Math.round(a[2] + (b[2] - a[2]) * f);
+    rgba[p + 3] = 255;
+  }
+  return rgbaToCanvas(rgba, width, height);
+}
+
+/**
+ * Execute a real LMFlow Studio preset pipeline inside the Web Worker.
+ * Supports: pixelate, cartoon, matting, silhouette, depth-bokeh, super-res
+ */
+export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () => {}, opts = {}) {
   await initStudioEngine();
 
+  const lang = opts.lang || "zh";
+  const liveMode = Boolean(opts.liveMode);
   const width = srcCanvas.width;
   const height = srcCanvas.height;
   const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
   const srcData = srcCtx.getImageData(0, 0, width, height);
   const rgbaCopy = new Uint8Array(srcData.data.buffer.slice(0));
+  const imageKey = liveMode ? null : computeImageSignature(rgbaCopy, width, height);
+
+  if (ppl.slug === "depth-bokeh") {
+    const modelId = params.model || ppl.defaults?.model || "depth_v2_int8";
+    const postYaml = hydrateYaml(ppl, params, { width, height });
+    const res = await callWorker(
+      {
+        type: "run_depth",
+        slug: ppl.slug,
+        modelId,
+        imageKey,
+        params,
+        postYaml,
+        rgbaBuffer: rgbaCopy.buffer,
+        width,
+        height,
+        lang,
+        liveMode,
+      },
+      [rgbaCopy.buffer],
+      onProgress
+    );
+
+    if (Array.isArray(res.cachedModels)) {
+      runtimeInfo = { ...runtimeInfo, cachedModels: res.cachedModels };
+    }
+
+    const resultCanvas = rgbaToCanvas(res.rgbaBuffer, res.width, res.height);
+    const depthBytes = res.alphaBuffer ? new Uint8Array(res.alphaBuffer) : null;
+    const maskCanvas = depthBytes ? depthToHeatmapCanvas(depthBytes, res.width, res.height) : null;
+
+    return {
+      resultCanvas,
+      maskCanvas,
+      depthBytes,
+      depthWidth: res.width,
+      depthHeight: res.height,
+      width: res.width,
+      height: res.height,
+      backend: res.postBackend || "cpu",
+      timings: res.timings || {},
+      nodeStats: res.nodeStats || [],
+      timeline: res.timeline || [],
+      dot: res.dot || "",
+      steps: res.steps || 0,
+      engineLabel: res.engineLabel || "LMFlow-AI",
+      ep: res.ep || "",
+      postBackend: res.postBackend || "cpu",
+      cacheHit: Boolean(res.cacheHit),
+      cachedModels: res.cachedModels || runtimeInfo.cachedModels,
+      abiVersion: res.abiVersion,
+    };
+  }
+
+  if (ppl.slug === "super-res") {
+    // Cap super-res input long side to 420px so 4x output stays crisp & responsive inside browser memory
+    let srSrcCanvas = srcCanvas;
+    let sw = width;
+    let sh = height;
+    const maxInputSide = 420;
+    if (Math.max(width, height) > maxInputSide) {
+      const ratio = maxInputSide / Math.max(width, height);
+      sw = Math.max(32, Math.round(width * ratio));
+      sh = Math.max(32, Math.round(height * ratio));
+      srSrcCanvas = document.createElement("canvas");
+      srSrcCanvas.width = sw;
+      srSrcCanvas.height = sh;
+      srSrcCanvas.getContext("2d").drawImage(srcCanvas, 0, 0, sw, sh);
+    }
+    const srData = srSrcCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, sw, sh);
+    const srRgba = new Uint8Array(srData.data.buffer.slice(0));
+    const srImageKey = computeImageSignature(srRgba, sw, sh);
+
+    const modelId = params.model || ppl.defaults?.model || "clear_reality_x4";
+    const scale = Number(params.scale || 2);
+    const targetW = sw * scale;
+    const targetH = sh * scale;
+    const postYaml = hydrateYaml(ppl, params, {
+      width: sw,
+      height: sh,
+      target_width: targetW,
+      target_height: targetH,
+    });
+
+    const res = await callWorker(
+      {
+        type: "run_superres",
+        slug: ppl.slug,
+        modelId,
+        imageKey: srImageKey,
+        params,
+        postYaml,
+        rgbaBuffer: srRgba.buffer,
+        width: sw,
+        height: sh,
+        lang,
+      },
+      [srRgba.buffer],
+      onProgress
+    );
+
+    if (Array.isArray(res.cachedModels)) {
+      runtimeInfo = { ...runtimeInfo, cachedModels: res.cachedModels };
+    }
+
+    const resultCanvas = rgbaToCanvas(res.rgbaBuffer, res.width, res.height);
+    return {
+      resultCanvas,
+      maskCanvas: null,
+      width: res.width,
+      height: res.height,
+      backend: res.postBackend || "cpu",
+      timings: res.timings || {},
+      nodeStats: res.nodeStats || [],
+      timeline: res.timeline || [],
+      dot: res.dot || "",
+      steps: res.steps || 0,
+      tiles: res.tiles || 1,
+      inputDims: [sw, sh],
+      outputDims: [res.width, res.height],
+      engineLabel: res.engineLabel || "LMFlow-AI",
+      ep: res.ep || "",
+      postBackend: res.postBackend || "cpu",
+      cacheHit: Boolean(res.cacheHit),
+      cachedModels: res.cachedModels || runtimeInfo.cachedModels,
+      abiVersion: res.abiVersion,
+    };
+  }
 
   const isAiMatting = ppl.slug === "matting" || ppl.slug === "silhouette";
 
   if (!isAiMatting) {
     const yaml = hydrateYaml(ppl, params, { width, height });
-    const imageKey = computeImageSignature(rgbaCopy, width, height);
     const res = await callWorker(
       {
         type: "run_rgba",
@@ -162,6 +319,8 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
         rgbaBuffer: rgbaCopy.buffer,
         width,
         height,
+        lang,
+        liveMode,
       },
       [rgbaCopy.buffer],
       onProgress
@@ -173,10 +332,11 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
       maskCanvas: null,
       timings: res.timings || {},
       nodeStats: res.nodeStats || [],
+      timeline: res.timeline || [],
       dot: res.dot || "",
       steps: res.steps || 0,
-      engineLabel: res.engineLabel || "LMFlow-AI 本地引擎",
-      ep: res.ep || "本地加速",
+      engineLabel: res.engineLabel || "LMFlow-AI",
+      ep: res.ep || "",
       postBackend: res.postBackend || "cpu",
       cacheHit: false,
       abiVersion: res.abiVersion,
@@ -185,7 +345,6 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
 
   const modelId = params.model || ppl.defaults?.model || "modnet_q8";
   const modelSpec = AI_MODELS[modelId] || AI_MODELS.modnet_q8;
-  const imageKey = computeImageSignature(rgbaCopy, width, height);
   const postYaml = hydrateYaml(ppl, params, {
     width,
     height,
@@ -203,6 +362,8 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
       rgbaBuffer: rgbaCopy.buffer,
       width,
       height,
+      lang,
+      liveMode,
     },
     [rgbaCopy.buffer],
     onProgress
@@ -222,10 +383,11 @@ export async function runStudioPipeline(ppl, srcCanvas, params, onProgress = () 
     maskCanvas,
     timings: res.timings || {},
     nodeStats: res.nodeStats || [],
+    timeline: res.timeline || [],
     dot: res.dot || "",
     steps: res.steps || 0,
-    engineLabel: res.engineLabel || "LMFlow-AI 本地引擎",
-    ep: res.ep || "本地加速",
+    engineLabel: res.engineLabel || "LMFlow-AI",
+    ep: res.ep || "",
     postBackend: res.postBackend || "cpu",
     cacheHit: Boolean(res.cacheHit),
     cachedModels: res.cachedModels || runtimeInfo.cachedModels,

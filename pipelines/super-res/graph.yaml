@@ -1,0 +1,31 @@
+# LMFlow Studio Preset Pipeline: super-res (Tiled AI 2x/4x Super-Resolution)
+# Stage 1: StudioSrTilePreprocess (mirror-padded RGB [0,1] tiles)
+# Stage 2: ClearReality / Real-ESRGAN x4v3 + seamless overlap feather stitch
+# Stage 3: LMFlow Postprocess Graph (2x supersampled area finish + micro-contrast enhance)
+stats: full
+
+executors:
+  - name: web
+    type: DelegatingExecutor
+
+input_ports: [rgba, sr_rgba]
+output_ports: [out]
+
+nodes:
+  - name: scale_finish
+    kernel: StudioSrScaleFinish
+    executor: web
+    input_ports: [sr_rgba]
+    output_ports: [sr_scaled]
+    options:
+      target_width: {{target_width}}
+      target_height: {{target_height}}
+
+  - name: detail_enhance
+    kernel: StudioDetailEnhance
+    executor: web
+    input_ports: [rgba, sr_scaled]
+    output_ports: [out]
+    options:
+      sharpen: {{sharpen}}
+      natural_blend: {{natural_blend}}

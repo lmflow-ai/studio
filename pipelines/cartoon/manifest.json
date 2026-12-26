@@ -2,11 +2,16 @@
   "slug": "cartoon",
   "order": 2,
   "name": "卡通化 PPL",
+  "nameEn": "Cartoonize PPL",
   "shortName": "卡通化",
+  "shortNameEn": "Cartoonize",
   "category": "image",
   "categoryLabel": "图像",
+  "categoryLabelEn": "Image",
   "featured": false,
+  "supportsWebcam": true,
   "runtimeBadge": "在线直跑",
+  "runtimeBadgeEn": "GPU Accelerated",
   "runtimeTone": "emerald",
   "runtimes": [
     "wasm",
@@ -14,11 +19,15 @@
   ],
   "defaultRuntime": "wasm",
   "nodeCountLabel": "5 节点 · 分支 DAG",
+  "nodeCountLabelEn": "5 Nodes · Branch DAG",
   "supportsMaskView": false,
   "defaultSample": "cyberpunk",
   "summary": "保边双边滤波与 Sobel 墨线并行分支合并，保留清晰线条的赛璐璐插画风格。",
+  "summaryEn": "Branch-and-merge DAG combining edge-preserving bilateral cel shading with parallel Sobel ink contours.",
   "heroTitle": "双分支 DAG 赛璐璐卡通化",
+  "heroTitleEn": "Dual-Branch Cel Cartoon Pipeline",
   "heroDesc": "上路保边平滑与色阶海报化，下路灰度 Sobel 墨线提取，末端由 LMFlow 双路汇合。",
+  "heroDescEn": "Upper branch smooths and posterizes cel shading while the lower branch extracts Sobel ink lines, merged inside one LMFlow DAG.",
   "cliExample": "lmflow run pipelines/cartoon/graph.yaml -- input=photo.png levels=6 edge_threshold=28",
   "defaults": {
     "smooth_radius": 3,
@@ -34,15 +43,18 @@
       "key": "levels",
       "type": "range",
       "label": "赛璐璐色阶数",
+      "labelEn": "Cel Color Levels",
       "min": 3,
       "max": 12,
       "step": 1,
-      "unit": "级"
+      "unit": "级",
+      "unitEn": "lv"
     },
     {
       "key": "smooth_radius",
       "type": "range",
       "label": "保边平滑半径",
+      "labelEn": "Bilateral Radius",
       "min": 1,
       "max": 6,
       "step": 1,
@@ -52,6 +64,7 @@
       "key": "saturation",
       "type": "range",
       "label": "色彩饱和度",
+      "labelEn": "Color Saturation",
       "min": 0.7,
       "max": 1.8,
       "step": 0.05,
@@ -61,6 +74,7 @@
       "key": "edge_threshold",
       "type": "range",
       "label": "描边灵敏阈值",
+      "labelEn": "Edge Sensitivity",
       "min": 10,
       "max": 70,
       "step": 2,
@@ -70,6 +84,7 @@
       "key": "ink_width",
       "type": "range",
       "label": "墨线粗细",
+      "labelEn": "Ink Stroke Width",
       "min": 1,
       "max": 3,
       "step": 1,
@@ -79,6 +94,7 @@
       "key": "ink_opacity",
       "type": "range",
       "label": "墨线浓度",
+      "labelEn": "Ink Opacity",
       "min": 0.2,
       "max": 1,
       "step": 0.05,
@@ -88,6 +104,7 @@
       "key": "ink_color",
       "type": "swatches",
       "label": "墨线颜色",
+      "labelEn": "Ink Color",
       "swatches": [
         "#181822",
         "#0f172a",
@@ -99,10 +116,12 @@
   ],
   "dag": {
     "summary": "分叉合并 DAG · 色彩分支 // 墨线分支 → CartoonMerge",
+    "summaryEn": "Branch & Merge DAG · Color Branch // Ink Branch → CartoonMerge",
     "nodes": [
       {
         "id": "in",
         "title": "输入图像",
+        "titleEn": "Input Image",
         "kernel": "rgba",
         "kind": "io",
         "x": 14,
@@ -111,6 +130,7 @@
       {
         "id": "smooth",
         "title": "保边平滑",
+        "titleEn": "Edge Smooth",
         "kernel": "StudioEdgeSmooth",
         "kind": "lmflow",
         "x": 162,
@@ -119,6 +139,7 @@
       {
         "id": "cel",
         "title": "赛璐璐色阶",
+        "titleEn": "Cel Posterize",
         "kernel": "StudioCelPosterize",
         "kind": "lmflow",
         "x": 344,
@@ -127,6 +148,7 @@
       {
         "id": "gray",
         "title": "灰度提取",
+        "titleEn": "Luma Extract",
         "kernel": "StudioRgbaToGray",
         "kind": "lmflow",
         "x": 162,
@@ -135,6 +157,7 @@
       {
         "id": "ink",
         "title": "Sobel 墨线",
+        "titleEn": "Sobel Ink",
         "kernel": "StudioEdgeInk",
         "kind": "lmflow",
         "x": 344,
@@ -143,6 +166,7 @@
       {
         "id": "merge",
         "title": "双路汇合",
+        "titleEn": "DAG Merge",
         "kernel": "StudioCartoonMerge",
         "kind": "lmflow",
         "x": 530,
@@ -151,6 +175,7 @@
       {
         "id": "out",
         "title": "卡通输出",
+        "titleEn": "Cartoon Out",
         "kernel": "out",
         "kind": "io",
         "x": 708,

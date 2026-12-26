@@ -1,23 +1,32 @@
 {
   "slug": "video-transcode",
-  "order": 5,
+  "order": 7,
   "name": "视频编解码转码 PPL",
+  "nameEn": "Video Transcode PPL",
   "shortName": "视频转码",
+  "shortNameEn": "Video Transcode",
   "category": "video",
   "categoryLabel": "视频",
+  "categoryLabelEn": "Video",
   "featured": false,
+  "supportsWebcam": false,
   "runtimeBadge": "本机引擎 · 即开即跑",
+  "runtimeBadgeEn": "Native Engine · Ready",
   "runtimeTone": "amber",
   "runtimes": [
     "backend"
   ],
   "defaultRuntime": "backend",
   "nodeCountLabel": "4 节点 · 视频",
+  "nodeCountLabelEn": "4 Nodes · Video",
   "supportsMaskView": false,
   "defaultSample": null,
   "summary": "连接本机 lmflow studio 与内置视频插件即可直接运行：读取视频流、解码帧、按目标编码格式重编码并封装 MP4 回传播放。",
+  "summaryEn": "Connect your local lmflow studio bridge with the official FFmpeg video plugin to decode, transcode (H.264/H.265), and stream MP4 back live.",
   "heroTitle": "视频编解码转码管线",
+  "heroTitleEn": "Native FFmpeg Video Transcode",
   "heroDesc": "基于 LMFlow 官方视频插件（VideoFileRead → VideoDecode → VideoEncode → VideoFileWrite），连接本机 lmflow studio 引擎后可直接上传 MP4 实时转码并在页面流式回放成品。",
+  "heroDescEn": "Runs LMFlow's official FFmpeg plugin (VideoFileRead → VideoDecode → VideoEncode → VideoFileWrite) via lmflow studio with real Chrome Trace waterfall profiling.",
   "cliExample": "lmflow run pipelines/video-transcode/graph.yaml -- input=clip.mp4 output=transcoded.mp4",
   "defaults": {
     "input_format": "h264",
@@ -28,14 +37,17 @@
       "key": "input_format",
       "type": "chips",
       "label": "输入视频编码",
+      "labelEn": "Input Codec",
       "options": [
         {
           "value": "h264",
-          "label": "H.264 / AVC"
+          "label": "H.264 / AVC",
+          "labelEn": "H.264 / AVC"
         },
         {
           "value": "h265",
-          "label": "H.265 / HEVC"
+          "label": "H.265 / HEVC",
+          "labelEn": "H.265 / HEVC"
         }
       ]
     },
@@ -43,24 +55,29 @@
       "key": "output_format",
       "type": "chips",
       "label": "输出视频编码 (MP4)",
+      "labelEn": "Output Codec (MP4)",
       "options": [
         {
           "value": "h264",
-          "label": "H.264（通用播放）"
+          "label": "H.264（通用播放）",
+          "labelEn": "H.264 (Universal)"
         },
         {
           "value": "h265",
-          "label": "H.265（高压缩率）"
+          "label": "H.265（高压缩率）",
+          "labelEn": "H.265 (High Efficiency)"
         }
       ]
     }
   ],
   "dag": {
     "summary": "原生后端视频管线 · VideoFileRead → VideoDecode → VideoEncode → VideoFileWrite",
+    "summaryEn": "Native Video Pipeline · VideoFileRead → VideoDecode → VideoEncode → VideoFileWrite",
     "nodes": [
       {
         "id": "read",
         "title": "读取视频文件",
+        "titleEn": "Read Video",
         "kernel": "VideoFileRead",
         "kind": "io",
         "x": 20,
@@ -69,6 +86,7 @@
       {
         "id": "decode",
         "title": "视频逐帧解码",
+        "titleEn": "Video Decode",
         "kernel": "VideoDecode",
         "kind": "lmflow",
         "x": 214,
@@ -77,6 +95,7 @@
       {
         "id": "encode",
         "title": "重编码 MP4",
+        "titleEn": "Encode MP4",
         "kernel": "VideoEncode",
         "kind": "lmflow",
         "x": 408,
@@ -85,6 +104,7 @@
       {
         "id": "write",
         "title": "写入输出视频",
+        "titleEn": "Write Output",
         "kernel": "VideoFileWrite",
         "kind": "io",
         "x": 602,

@@ -8,7 +8,11 @@ export const SAMPLE_DEFS = [
   {
     id: "portrait",
     title: "逆光人像",
-    subtitle: "适合抠像 / 剪影",
+    titleEn: "Portrait",
+    shortLabel: "人像",
+    shortLabelEn: "Portrait",
+    subtitle: "适合抠像 / 景深 / 剪影",
+    subtitleEn: "Ideal for matting, depth bokeh & silhouette",
     draw(ctx, w, h) {
       // Soft studio backdrop gradient
       const bg = ctx.createLinearGradient(0, 0, w, h);
@@ -133,7 +137,11 @@ export const SAMPLE_DEFS = [
   {
     id: "cat",
     title: "复古橘猫",
-    subtitle: "适合卡通化 / 抠像",
+    titleEn: "Ginger Cat",
+    shortLabel: "橘猫",
+    shortLabelEn: "Cat",
+    subtitle: "适合超分 / 卡通化 / 抠像",
+    subtitleEn: "Ideal for super-res, cartoonize & matting",
     draw(ctx, w, h) {
       // Soft studio pastel teal backdrop
       const bg = ctx.createLinearGradient(0, 0, 0, h);
@@ -274,7 +282,11 @@ export const SAMPLE_DEFS = [
   {
     id: "cyberpunk",
     title: "赛博霓虹城",
+    titleEn: "Cyber City",
+    shortLabel: "赛博",
+    shortLabelEn: "Cyber",
     subtitle: "适合像素化 / 卡通化",
+    subtitleEn: "Ideal for pixel art & cel cartoon",
     draw(ctx, w, h) {
       // Sunset-to-night cyber sky
       const sky = ctx.createLinearGradient(0, 0, 0, h * 0.75);
@@ -345,7 +357,11 @@ export const SAMPLE_DEFS = [
   {
     id: "botanical",
     title: "静物盆栽",
+    titleEn: "Botanical",
+    shortLabel: "盆栽",
+    shortLabelEn: "Plant",
     subtitle: "全场景通用素材",
+    subtitleEn: "All-purpose still life",
     draw(ctx, w, h) {
       // Warm cream backdrop
       const bg = ctx.createLinearGradient(0, 0, w, h);

@@ -1,0 +1,182 @@
+{
+  "slug": "super-res",
+  "order": 6,
+  "name": "AI 画质超分 PPL",
+  "nameEn": "AI Super-Res PPL",
+  "shortName": "AI 画质超分",
+  "shortNameEn": "AI Super-Res",
+  "category": "image",
+  "categoryLabel": "图像 · AI",
+  "categoryLabelEn": "Image · AI",
+  "featured": false,
+  "supportsWebcam": false,
+  "runtimeBadge": "AI 新品",
+  "runtimeBadgeEn": "New · 1.8 MB AI",
+  "runtimeTone": "cyan",
+  "runtimes": [
+    "wasm",
+    "backend"
+  ],
+  "defaultRuntime": "wasm",
+  "nodeCountLabel": "4 节点 · AI 超分",
+  "nodeCountLabelEn": "4 Nodes · 2×/4× SR",
+  "supportsMaskView": false,
+  "defaultSample": "cat",
+  "summary": "1.8 MB 极速 AI 模型无缝分块 2×/4× 超分辨率重建 + 边缘微对比锐化，老照片与插画清晰放大。",
+  "summaryEn": "Seamless overlap-tiled 2×/4× AI upscaling powered by ultra-compact 1.8 MB ClearReality & Real-ESRGAN models.",
+  "heroTitle": "分块无缝 AI 画质超分辨率",
+  "heroTitleEn": "Tiled Seamless AI Super-Resolution",
+  "heroDesc": "LMFlow 镜像边界分块预处理 + 轻量化 4× 超分网络 + 羽化无缝拼接 + 边缘微对比度增强。",
+  "heroDescEn": "Mirror-padded tile extraction, ultra-fast 4× neural upscaling with feathered seam-free stitching, and micro-contrast restoration.",
+  "cliExample": "lmflow run pipelines/super-res/graph.yaml -- input=lowres.png scale=2 sharpen=0.25",
+  "defaults": {
+    "model": "clear_reality_x4",
+    "scale": 2,
+    "sharpen": 0.25,
+    "natural_blend": 0.06,
+    "tile_size": 128
+  },
+  "controls": [
+    {
+      "key": "model",
+      "type": "model",
+      "label": "超分 AI 模型",
+      "labelEn": "Super-Res Model",
+      "task": "superres"
+    },
+    {
+      "key": "scale",
+      "type": "chips",
+      "label": "输出放大倍率",
+      "labelEn": "Upscale Factor",
+      "options": [
+        {
+          "value": 2,
+          "label": "2× 超采样高清",
+          "labelEn": "2× Supersampled"
+        },
+        {
+          "value": 4,
+          "label": "4× 原生超清",
+          "labelEn": "4× Native HD"
+        }
+      ]
+    },
+    {
+      "key": "sharpen",
+      "type": "range",
+      "label": "微对比锐化增强",
+      "labelEn": "Detail Sharpen",
+      "min": 0,
+      "max": 0.8,
+      "step": 0.05,
+      "unit": ""
+    },
+    {
+      "key": "natural_blend",
+      "type": "range",
+      "label": "自然质感融合",
+      "labelEn": "Natural Texture Blend",
+      "min": 0,
+      "max": 0.35,
+      "step": 0.02,
+      "unit": ""
+    },
+    {
+      "key": "tile_size",
+      "type": "chips",
+      "label": "分块推理尺寸",
+      "labelEn": "Tile Size",
+      "options": [
+        {
+          "value": 96,
+          "label": "96 px",
+          "labelEn": "96 px"
+        },
+        {
+          "value": 128,
+          "label": "128 px（均衡）",
+          "labelEn": "128 px"
+        },
+        {
+          "value": 192,
+          "label": "192 px",
+          "labelEn": "192 px"
+        }
+      ]
+    }
+  ],
+  "dag": {
+    "summary": "分块超分流 · TilePreprocess → AI 4× Upscaler → ScaleFinish → DetailEnhance",
+    "summaryEn": "Tiled SR Flow · TilePreprocess → AI 4× Upscaler → ScaleFinish → DetailEnhance",
+    "nodes": [
+      {
+        "id": "tile_pre",
+        "title": "分块预处理",
+        "titleEn": "Tile Extract",
+        "kernel": "StudioSrTilePreprocess",
+        "kind": "lmflow",
+        "x": 16,
+        "y": 50
+      },
+      {
+        "id": "onnx",
+        "title": "AI 4× 超分",
+        "titleEn": "AI Upscaler 4×",
+        "kernel": "AI Super-Res",
+        "kind": "onnx",
+        "x": 196,
+        "y": 50
+      },
+      {
+        "id": "scale_finish",
+        "title": "超采样定标",
+        "titleEn": "Scale Finish",
+        "kernel": "StudioSrScaleFinish",
+        "kind": "lmflow",
+        "x": 382,
+        "y": 50
+      },
+      {
+        "id": "detail_enhance",
+        "title": "微对比增强",
+        "titleEn": "Detail Enhance",
+        "kernel": "StudioDetailEnhance",
+        "kind": "lmflow",
+        "x": 564,
+        "y": 50
+      },
+      {
+        "id": "out",
+        "title": "超清输出",
+        "titleEn": "HD Output",
+        "kernel": "out [sH,sW,4]",
+        "kind": "io",
+        "x": 740,
+        "y": 50
+      }
+    ],
+    "edges": [
+      {
+        "from": "tile_pre",
+        "to": "onnx",
+        "port": "tiles"
+      },
+      {
+        "from": "onnx",
+        "to": "scale_finish",
+        "port": "sr_rgba"
+      },
+      {
+        "from": "scale_finish",
+        "to": "detail_enhance",
+        "port": "sr_scaled"
+      },
+      {
+        "from": "detail_enhance",
+        "to": "out",
+        "port": "out"
+      }
+    ]
+  }
+}

@@ -11,6 +11,9 @@ import {
 } from "./pipelines.js";
 import { SAMPLE_DEFS, renderSampleCanvas } from "./samples.js";
 import { renderDagSvg } from "./dag-view.js";
+import { renderTimelineView } from "./timeline-view.js";
+import { WebcamController, hasWebcamSupport } from "./webcam-controller.js";
+import { getLang, toggleLang, onLangChange, t, pick, applyStaticI18n } from "./i18n.js";
 import {
   initStudioEngine,
   getStudioRuntimeInfo,
@@ -29,9 +32,11 @@ import {
   cancelRemoteJob,
   watchRemoteJob,
   buildRemoteOutputUrl,
+  fetchRemoteJobTrace,
 } from "./remote-engine.js";
 
 const $ = (id) => document.getElementById(id);
+const webcam = new WebcamController();
 
 const state = {
   // Routing
@@ -44,12 +49,16 @@ const state = {
   params: {},
   sampleId: "portrait",
   sourceCanvas: null,
-  sourceLabel: "内置样例",
+  sourceLabel: "",
   resultCanvas: null,
   maskCanvas: null,
+  lastDepthBytes: null,
+  lastDepthDims: null,
   viewMode: "compare", // compare | result | alpha
   splitRatio: 0.48,
   timings: {},
+  lastTimeline: null,
+  lastRemoteTrace: null,
   lastRunMeta: null,
   doneNodeIds: new Set(),
   activeNodeId: null,
@@ -59,6 +68,10 @@ const state = {
   runToken: 0,
   awaitingModelDownload: false,
   lastRunError: null,
+  // Live webcam state
+  webcamActive: false,
+  webcamPaused: false,
+  lastWebcamInspectorRefresh: 0,
   // Local/remote lmflow studio video execution state
   videoFile: null,
   videoLocalUrl: null,
@@ -74,16 +87,17 @@ const state = {
 let toastTimer = null;
 function showToast(msg) {
   const el = $("toast");
+  if (!el) return;
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 2500);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
 }
 
 async function copyText(text, okMsg) {
   try {
     await navigator.clipboard.writeText(text);
-    showToast(okMsg || "已复制到剪贴板");
+    showToast(okMsg || t("toastCopied"));
   } catch {
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -91,15 +105,29 @@ async function copyText(text, okMsg) {
     ta.select();
     document.execCommand("copy");
     ta.remove();
-    showToast(okMsg || "已复制到剪贴板");
+    showToast(okMsg || t("toastCopied"));
   }
 }
 
-function isAiMattingPpl(ppl) {
-  return Boolean(ppl && (ppl.slug === "matting" || ppl.slug === "silhouette"));
+function getAiTaskForPpl(ppl) {
+  if (!ppl) return null;
+  if (ppl.slug === "matting" || ppl.slug === "silhouette") return "matting";
+  if (ppl.slug === "depth-bokeh") return "depth";
+  if (ppl.slug === "super-res") return "superres";
+  return null;
+}
+
+function isAiPpl(ppl) {
+  return Boolean(getAiTaskForPpl(ppl));
+}
+
+function getSelectedModelId(ppl = state.ppl, params = state.params) {
+  if (!ppl) return null;
+  return params?.model || ppl.defaults?.model || null;
 }
 
 function isModelCached(modelId) {
+  if (!modelId) return false;
   const info = getStudioRuntimeInfo();
   return Array.isArray(info.cachedModels) && info.cachedModels.includes(modelId);
 }
@@ -111,24 +139,30 @@ function updateRuntimeBadgeUi() {
   const info = getStudioRuntimeInfo();
   const remote = getRemoteEngineState();
   const remoteConnected = remote.status === "connected";
-  let label = "正在准备引擎…";
-  let shortLabel = "准备中…";
+  let label = t("enginePreparing");
+  let shortLabel = t("enginePreparingShort");
+
   if (remoteConnected && state.ppl?.category === "video") {
-    label = `LMFlow-AI · 本机引擎 v${remote.capabilities?.version || ""}`.trim();
-    shortLabel = "已连引擎";
+    label = t("engineRemoteVersion", { version: remote.capabilities?.version || "" }).trim();
+    shortLabel = t("engineRemoteShort");
   } else if (remoteConnected) {
-    label = "LMFlow-AI · 已连本机引擎";
-    shortLabel = "已连引擎";
+    label = t("engineRemoteConnected");
+    shortLabel = t("engineRemoteShort");
   } else if (info.ready) {
     if (state.lastRunMeta?.engineLabel && state.activeSlug) {
       label = state.lastRunMeta.engineLabel;
-      shortLabel = state.lastRunMeta.ep === "硬件加速" ? "硬件加速" : "已就绪";
+      const isGpu =
+        state.lastRunMeta.ep === "硬件加速" ||
+        state.lastRunMeta.ep === "GPU" ||
+        state.lastRunMeta.backend === "webgpu" ||
+        state.lastRunMeta.backend === "gpu";
+      shortLabel = isGpu ? t("engineGpuShort") : t("engineReadyShort");
     } else if (info.webgpuAvailable) {
-      label = "LMFlow-AI · 硬件加速";
-      shortLabel = "硬件加速";
+      label = t("engineGpuReady");
+      shortLabel = t("engineGpuShort");
     } else {
-      label = "LMFlow-AI · 本地就绪";
-      shortLabel = "已就绪";
+      label = t("engineLocalReady");
+      shortLabel = t("engineReadyShort");
     }
   }
   for (const [btnId, lblId] of [
@@ -169,12 +203,12 @@ function renderRemoteEngineSection() {
   }
 
   if (remote.status === "connected") {
-    pill.textContent = "已连接";
+    pill.textContent = t("modalStatusConnected");
     pill.className = "cache-pill cached";
-    connectBtn.textContent = "重新检测";
+    connectBtn.textContent = t("modalReconnectBtn");
     connectBtn.disabled = false;
     disconnectBtn.classList.remove("hidden");
-    feedback.textContent = `已连接到 ${remote.endpoint}`;
+    feedback.textContent = t("modalConnectedHint", { endpoint: remote.endpoint });
     feedback.className = "remote-feedback ok";
     infoBox.classList.remove("hidden");
 
@@ -184,8 +218,8 @@ function renderRemoteEngineSection() {
     const metas = [
       `lmflow v${caps.version || "?"}`,
       `${caps.os || ""}/${caps.arch || ""}`,
-      `原生算子 ${remote.kernels.length} 个`,
-      caps.tools?.ffmpeg ? "FFmpeg 可用" : "未检测到 FFmpeg",
+      t("nativeKernelsMeta", { count: remote.kernels.length }),
+      caps.tools?.ffmpeg ? t("ffmpegReady") : t("ffmpegMissing"),
     ];
     for (const m of metas) {
       const span = document.createElement("span");
@@ -202,21 +236,21 @@ function renderRemoteEngineSection() {
       kWrap.appendChild(span);
     }
   } else if (remote.status === "connecting") {
-    pill.textContent = "连接中…";
+    pill.textContent = t("modalStatusConnecting");
     pill.className = "cache-pill remote";
-    connectBtn.textContent = "连接中…";
+    connectBtn.textContent = t("modalStatusConnecting");
     connectBtn.disabled = true;
     disconnectBtn.classList.add("hidden");
-    feedback.textContent = "正在握手检测引擎能力…";
+    feedback.textContent = t("modalConnectingHint");
     feedback.className = "remote-feedback";
     infoBox.classList.add("hidden");
   } else {
-    pill.textContent = remote.status === "error" ? "连接失败" : "未连接";
+    pill.textContent = remote.status === "error" ? t("modalStatusFailed") : t("modalStatusDisconnected");
     pill.className = "cache-pill remote";
-    connectBtn.textContent = "测试并连接";
+    connectBtn.textContent = t("modalConnectBtn");
     connectBtn.disabled = false;
     disconnectBtn.classList.add("hidden");
-    feedback.textContent = remote.error || "支持本机 127.0.0.1 或远程 GPU 服务器";
+    feedback.textContent = remote.error || t("modalRemoteHint");
     feedback.className = "remote-feedback" + (remote.error ? " err" : "");
     infoBox.classList.add("hidden");
   }
@@ -224,17 +258,13 @@ function renderRemoteEngineSection() {
 
 function renderRuntimeModal() {
   const info = getStudioRuntimeInfo();
-  $("rtCoreVersion").textContent = info.ready
-    ? "LMFlow-AI 引擎已就绪"
-    : "正在准备本地引擎…";
-  $("rtOrtBackend").textContent = info.webgpuAvailable
-    ? "硬件加速可用（AI 与图像算子）"
-    : "本地高速模式";
+  $("rtCoreVersion").textContent = info.ready ? t("modalEngineReady") : t("modalEnginePreparing");
+  $("rtOrtBackend").textContent = info.webgpuAvailable ? t("modalAccelGpu") : t("modalAccelCpu");
 
   renderRemoteEngineSection();
 
   const kernels = info.kernels || [];
-  $("rtKernelCount").textContent = `${kernels.length} 个`;
+  $("rtKernelCount").textContent = t("modalKernelUnit", { count: kernels.length });
   const chipWrap = $("rtKernelChips");
   chipWrap.innerHTML = "";
   for (const k of kernels) {
@@ -252,10 +282,10 @@ function renderRuntimeModal() {
     row.className = "model-cache-row";
     row.innerHTML = `
       <div>
-        <strong>${m.label} (${m.size})</strong>
-        <small>${m.hint}</small>
+        <strong>${pick(m, "label")} (${m.size})</strong>
+        <small>${pick(m, "hint")}</small>
       </div>
-      <span class="cache-pill ${cached ? "cached" : "remote"}">${cached ? "已缓存" : "按需下载"}</span>
+      <span class="cache-pill ${cached ? "cached" : "remote"}">${cached ? t("modelCached") : t("modelOnDemand")}</span>
     `;
     list.appendChild(row);
   }
@@ -297,20 +327,24 @@ function detectRouteSlug() {
 }
 
 function navigateTo(slug, searchStr = "") {
+  stopWebcam(true);
   const href = getPipelineHref(slug) + (searchStr ? "?" + searchStr.replace(/^\?/, "") : "");
   window.history.pushState({ slug }, "", href);
   syncRouteView(slug, searchStr);
 }
 
 function syncRouteView(slug, searchOverride = null) {
+  stopWebcam(true);
   state.activeSlug = slug;
   state.lastRunMeta = null;
+  state.lastTimeline = null;
+  state.lastRemoteTrace = null;
   const ppl = slug ? getPipelineBySlug(slug) : null;
 
   window.scrollTo(0, 0);
 
   if (!ppl) {
-    document.title = "LMFlow Studio — LMFlow-AI";
+    document.title = t("siteTitle");
     $("pplView").classList.add("hidden");
     $("galleryView").classList.remove("hidden");
     updateRuntimeBadgeUi();
@@ -318,7 +352,7 @@ function syncRouteView(slug, searchOverride = null) {
     return;
   }
 
-  document.title = `${ppl.name} — LMFlow Studio · LMFlow-AI`;
+  document.title = `${pick(ppl, "name")} — LMFlow Studio · LMFlow-AI`;
   $("galleryView").classList.add("hidden");
   $("pplView").classList.remove("hidden");
   openPipeline(ppl, searchOverride !== null ? searchOverride : window.location.search);
@@ -345,12 +379,67 @@ function drawStaticAiThumbnail(ctx, ppl, src, w, h) {
         ctx.fillRect(xx, yy, cs, cs);
       }
     }
-    // Crisp cutout hint of portrait subject
     ctx.beginPath();
     ctx.ellipse(w * 0.52, h * 0.42, w * 0.14, h * 0.25, 0, 0, Math.PI * 2);
     ctx.ellipse(w * 0.52, h * 0.88, w * 0.26, h * 0.34, 0, Math.PI, 0);
     ctx.clip();
     ctx.drawImage(src, 0, 0, w, h);
+  } else if (ppl.slug === "depth-bokeh") {
+    // Cinematic shallow-DOF bokeh preview: creamy blurred background + golden orbs + crisp subject
+    ctx.filter = "blur(9px) brightness(0.92)";
+    ctx.drawImage(src, 0, 0, w, h);
+    ctx.filter = "none";
+    const orbs = [
+      [w * 0.72, h * 0.26, 22, "rgba(251,191,36,0.34)"],
+      [w * 0.86, h * 0.44, 16, "rgba(56,189,248,0.34)"],
+      [w * 0.65, h * 0.68, 20, "rgba(244,114,182,0.28)"],
+      [w * 0.88, h * 0.78, 14, "rgba(52,211,153,0.30)"],
+    ];
+    for (const [ox, oy, or, col] of orbs) {
+      const g = ctx.createRadialGradient(ox, oy, 2, ox, oy, or);
+      g.addColorStop(0, col);
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(ox, oy, or, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Keep foreground subject razor sharp
+    ctx.beginPath();
+    ctx.ellipse(w * 0.50, h * 0.41, w * 0.14, h * 0.24, 0, 0, Math.PI * 2);
+    ctx.ellipse(w * 0.50, h * 0.88, w * 0.24, h * 0.34, 0, Math.PI, 0);
+    ctx.clip();
+    ctx.drawImage(src, 0, 0, w, h);
+  } else if (ppl.slug === "super-res") {
+    // Left half visibly low-res blocky, right half crisp 4x enhanced
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, sx, h);
+    ctx.clip();
+    const tiny = document.createElement("canvas");
+    tiny.width = Math.max(24, Math.round(w / 6));
+    tiny.height = Math.max(16, Math.round(h / 6));
+    tiny.getContext("2d").drawImage(src, 0, 0, tiny.width, tiny.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tiny, 0, 0, w, h);
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(sx, 0, w - sx, h);
+    ctx.clip();
+    ctx.filter = "contrast(1.08) saturate(1.1)";
+    ctx.drawImage(src, 0, 0, w, h);
+    ctx.filter = "none";
+    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.fillRect(w - 78, h - 32, 68, 22);
+    ctx.strokeStyle = "rgba(34, 211, 238, 0.7)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(w - 78, h - 32, 68, 22);
+    ctx.fillStyle = "#67e8f9";
+    ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillText("4× HD", w - 63, h - 17);
   } else {
     // Sunset silhouette split preview
     const grad = ctx.createLinearGradient(sx, 0, w, h);
@@ -383,13 +472,11 @@ async function renderCardThumbnail(canvas, ppl) {
     ctx.fillStyle = "#0f1522";
     ctx.fillRect(0, 0, w, h);
     if (ppl.slug === "video-transcode") {
-      // Sleek codec transcoding filmstrip visual
       const bg = ctx.createLinearGradient(0, 0, w, h);
       bg.addColorStop(0, "#0b1220");
       bg.addColorStop(1, "#172554");
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, w, h);
-      // Sprocket tracks top & bottom
       ctx.fillStyle = "rgba(148,163,184,0.16)";
       for (let x = 14; x < w - 14; x += 26) {
         ctx.fillRect(x, 8, 14, 7);
@@ -405,7 +492,6 @@ async function renderCardThumbnail(canvas, ppl) {
       rightGrad.addColorStop(1, "#0ea5e9");
       ctx.fillStyle = rightGrad;
       ctx.fillRect(w - 174, 28, 156, h - 56);
-
       ctx.strokeStyle = "rgba(255,255,255,0.22)";
       ctx.lineWidth = 1.5;
       ctx.strokeRect(18, 28, 156, h - 56);
@@ -427,7 +513,6 @@ async function renderCardThumbnail(canvas, ppl) {
       ctx.fillText("VideoEncode", w - 96, h / 2 + 16);
       ctx.textAlign = "start";
 
-      // Center play/convert badge
       ctx.fillStyle = "rgba(15,23,42,0.92)";
       ctx.strokeStyle = "#38bdf8";
       ctx.lineWidth = 2.5;
@@ -492,16 +577,15 @@ async function renderCardThumbnail(canvas, ppl) {
   const src = renderSampleCanvas(ppl.defaultSample || "portrait", w, h);
   ctx.drawImage(src, 0, 0);
 
-  // For AI matting cards, avoid triggering a multi-MB model download on Gallery overview
-  // unless the model is already cached in Cache API.
-  const defaultModel = ppl.defaults?.model || "modnet_q8";
-  if (isAiMattingPpl(ppl) && !isModelCached(defaultModel)) {
+  // Avoid triggering multi-MB model downloads or heavy SR tiling on the Gallery overview
+  const defaultModel = ppl.defaults?.model;
+  if (isAiPpl(ppl) && (ppl.slug === "super-res" || !isModelCached(defaultModel))) {
     drawStaticAiThumbnail(ctx, ppl, src, w, h);
     return;
   }
 
   try {
-    const out = await runStudioPipeline(ppl, src, ppl.defaults || {}, () => {});
+    const out = await runStudioPipeline(ppl, src, ppl.defaults || {}, () => {}, { lang: getLang() });
     const sx = Math.floor(w * 0.46);
     if (ppl.slug === "matting") {
       const cs = 12;
@@ -528,7 +612,7 @@ async function renderCardThumbnail(canvas, ppl) {
     thumbCache.set(ppl.slug, cacheC);
   } catch (err) {
     console.warn("[studio] thumbnail fallback for", ppl.slug, err);
-    if (isAiMattingPpl(ppl)) {
+    if (isAiPpl(ppl)) {
       drawStaticAiThumbnail(ctx, ppl, src, w, h);
     }
   }
@@ -537,12 +621,12 @@ async function renderCardThumbnail(canvas, ppl) {
 function renderGallery() {
   const imageCount = PIPELINES.filter((p) => p.category === "image").length;
   const videoCount = PIPELINES.filter((p) => p.category === "video").length;
-  const wasmCount = PIPELINES.filter((p) => (p.runtimes || []).includes("wasm")).length;
+  const onlineCount = PIPELINES.filter((p) => (p.runtimes || []).includes("wasm")).length;
 
   $("countAll").textContent = `(${PIPELINES.length})`;
   $("countImage").textContent = `(${imageCount})`;
   $("countVideo").textContent = `(${videoCount})`;
-  $("statOnline").textContent = String(wasmCount);
+  $("statOnline").textContent = String(onlineCount);
 
   document.querySelectorAll("#galleryTabs .cat-pill").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.cat === state.galleryCategory);
@@ -555,10 +639,14 @@ function renderGallery() {
     const hay = [
       p.slug,
       p.name,
+      p.nameEn,
       p.shortName,
+      p.shortNameEn,
       p.summary,
+      p.summaryEn,
       p.runtimeBadge,
-      ...(p.dag?.nodes || []).map((n) => n.kernel + " " + n.title),
+      p.runtimeBadgeEn,
+      ...(p.dag?.nodes || []).map((n) => `${n.kernel} ${n.title} ${n.titleEn || ""}`),
     ]
       .join(" ")
       .toLowerCase();
@@ -576,21 +664,21 @@ function renderGallery() {
     card.innerHTML = `
       <div class="card-thumb-wrap" data-open="${ppl.slug}">
         <canvas></canvas>
-        <span class="card-runtime-badge tone-${ppl.runtimeTone || "emerald"}">${ppl.runtimeBadge}</span>
+        <span class="card-runtime-badge tone-${ppl.runtimeTone || "emerald"}">${pick(ppl, "runtimeBadge")}</span>
       </div>
       <div class="card-body">
         <div class="card-title-row">
-          <h3>${ppl.name}</h3>
-          <span class="card-meta">${ppl.nodeCountLabel || ""}</span>
+          <h3>${pick(ppl, "name")}</h3>
+          <span class="card-meta">${pick(ppl, "nodeCountLabel")}</span>
         </div>
-        <p class="card-desc">${ppl.summary}</p>
+        <p class="card-desc">${pick(ppl, "summary")}</p>
       </div>
       <div class="card-foot">
-        <button class="card-url-pill" type="button" data-copy-slug="${ppl.slug}" title="点击复制此 PPL 直达链接">
+        <button class="card-url-pill" type="button" data-copy-slug="${ppl.slug}" title="${t("copyCardTitle")}">
           <span>${displayPath}</span>
-          <em class="copy-hint">复制</em>
+          <em class="copy-hint">${t("copyShort")}</em>
         </button>
-        <a class="card-open-btn" href="${href}" data-open="${ppl.slug}">打开 PPL →</a>
+        <a class="card-open-btn" href="${href}" data-open="${ppl.slug}">${t("openPplBtn")}</a>
       </div>
     `;
     grid.appendChild(card);
@@ -604,11 +692,8 @@ function renderGallery() {
     addCard.className = "ppl-card ppl-card-add";
     addCard.innerHTML = `
       <div class="add-plus">+</div>
-      <h3>扩展新的预制 PPL</h3>
-      <p>
-        在仓库新增一个 <code>pipelines/&lt;slug&gt;/</code> 目录<br />
-        构建自动生成 <code>/studio/&lt;slug&gt;</code> 独立分享链接
-      </p>
+      <h3>${t("addCardTitle")}</h3>
+      <p>${t("addCardDescHtml")}</p>
       <div class="add-pills">
         <span class="file-chip indigo">manifest.json</span>
         <span class="file-chip cyan">graph.yaml</span>
@@ -619,8 +704,140 @@ function renderGallery() {
 }
 
 /* ==========================================================
+   LIVE WEBCAM STREAMING CONTROLLER
+   ========================================================== */
+function syncWebcamUi() {
+  const ppl = state.ppl;
+  const toggleBtn = $("webcamToggleBtn");
+  const hud = $("webcamHud");
+  if (!toggleBtn || !hud) return;
+
+  const showBtn = Boolean(ppl && ppl.category === "image" && ppl.supportsWebcam);
+  toggleBtn.classList.toggle("hidden", !showBtn);
+  toggleBtn.classList.toggle("active", state.webcamActive);
+  $("webcamBtnLabel").textContent = state.webcamActive ? t("webcamStopBtn") : t("webcamBtn");
+
+  hud.classList.toggle("hidden", !state.webcamActive);
+  if (state.webcamActive) {
+    $("webcamLiveBadge").classList.toggle("paused", state.webcamPaused);
+    $("webcamLiveText").textContent = state.webcamPaused ? t("webcamPausedBadge") : t("webcamLiveBadge");
+    $("webcamPauseBtn").textContent = state.webcamPaused ? t("webcamResumeBtn") : t("webcamPauseBtn");
+  }
+  syncDepthRefocusHintUi();
+  syncSidebarCtaUi();
+}
+
+function stopWebcam(silent = false) {
+  if (!state.webcamActive) return;
+  webcam.stop();
+  state.webcamActive = false;
+  state.webcamPaused = false;
+  syncWebcamUi();
+  if (!silent) showToast(t("webcamStopped"));
+}
+
+async function startWebcam() {
+  if (!state.ppl || !state.ppl.supportsWebcam) return;
+  if (!hasWebcamSupport()) {
+    showToast(t("webcamUnsupported"));
+    return;
+  }
+
+  // If AI pipeline model isn't cached yet, hide prompt so user sees download progress
+  $("modelPromptOverlay").classList.add("hidden");
+  state.awaitingModelDownload = false;
+
+  try {
+    await webcam.start({
+      facingMode: webcam.facingMode || "user",
+      maxWidth: 640,
+      onFrame: async (captureCanvas) => {
+        if (!state.webcamActive || !state.ppl) return null;
+        state.sourceCanvas = captureCanvas;
+        state.sourceLabel = t("liveCameraSource");
+        drawBeforeCanvas(captureCanvas);
+
+        const out = await runStudioPipeline(
+          state.ppl,
+          captureCanvas,
+          state.params,
+          (evt) => {
+            if (evt.download && typeof evt.download.percent === "number") {
+              $("progressBanner").classList.remove("hidden");
+              $("progressText").textContent = evt.stage || "";
+              $("progressBarTrack").classList.remove("hidden");
+              $("progressBarFill").style.width = `${Math.min(100, Math.max(2, evt.download.percent))}%`;
+            }
+          },
+          { liveMode: true, lang: getLang() }
+        );
+        if (!state.webcamActive) return null;
+        $("progressBanner").classList.add("hidden");
+        $("progressBarTrack").classList.add("hidden");
+
+        state.resultCanvas = out.resultCanvas;
+        state.maskCanvas = out.maskCanvas || null;
+        state.lastDepthBytes = out.depthBytes || null;
+        state.lastDepthDims = out.depthWidth && out.depthHeight ? { w: out.depthWidth, h: out.depthHeight } : null;
+        state.timings = out.timings || {};
+        state.lastTimeline = out.timeline || null;
+        state.lastRunMeta = {
+          engineLabel: out.engineLabel,
+          ep: out.ep,
+          backend: out.backend,
+          steps: out.steps,
+          cacheHit: out.cacheHit,
+          abiVersion: out.abiVersion,
+        };
+        for (const n of state.ppl.dag?.nodes || []) state.doneNodeIds.add(n.id);
+
+        const totalMs = Object.values(state.timings).reduce((a, b) => a + Number(b || 0), 0);
+        $("afterTag").textContent = `${pick(state.ppl, "shortName")} · ${totalMs.toFixed(1)} ms`;
+        drawAfterCanvas();
+
+        const now = performance.now();
+        if (now - state.lastWebcamInspectorRefresh > 550) {
+          state.lastWebcamInspectorRefresh = now;
+          updateRuntimeBadgeUi();
+          refreshInspector();
+        }
+        return out;
+      },
+      onMetrics: (m) => {
+        if (!state.webcamActive) return;
+        $("webcamFpsStat").textContent = `${m.fps.toFixed(1)} FPS`;
+        $("webcamMsStat").textContent = `${m.lastMs.toFixed(0)} ms`;
+        $("webcamDropStat").textContent = `${m.dropped} ${t("webcamDropLabel")}`;
+      },
+    });
+
+    state.webcamActive = true;
+    state.webcamPaused = false;
+    state.sampleId = null;
+    document.querySelectorAll("#samplePills .sample-pill").forEach((el) => el.classList.remove("active"));
+    syncWebcamUi();
+    showToast(t("webcamStarted"));
+  } catch (err) {
+    state.webcamActive = false;
+    syncWebcamUi();
+    showToast(t("webcamDenied", { msg: err?.message || err }));
+  }
+}
+
+/* ==========================================================
    DIRECT PPL PAGE (/studio/<slug>)
    ========================================================== */
+function syncDepthRefocusHintUi() {
+  const hint = $("depthRefocusHint");
+  if (!hint) return;
+  const show =
+    state.ppl?.slug === "depth-bokeh" &&
+    Boolean(state.lastDepthBytes) &&
+    !state.awaitingModelDownload &&
+    !state.webcamActive;
+  hint.classList.toggle("hidden", !show);
+}
+
 function syncSidebarCtaUi() {
   const genBtn = $("generateBtn");
   const expBtn = $("exportBtn");
@@ -631,44 +848,54 @@ function syncSidebarCtaUi() {
     const connected = getRemoteEngineState().status === "connected";
     genBtn.dataset.ctaAction = "video-run";
     if (state.videoJobRunning) {
-      genBtn.textContent = "正在运行视频管线…";
+      genBtn.textContent = t("ctaVideoRunning");
       genBtn.disabled = true;
     } else if (connected) {
-      genBtn.textContent = state.videoFile ? "运行视频管线" : "选择视频并运行";
+      genBtn.textContent = state.videoFile ? t("ctaVideoRun") : t("ctaVideoPick");
       genBtn.disabled = false;
     } else {
-      genBtn.textContent = "连接本机引擎运行";
+      genBtn.textContent = t("ctaVideoConnect");
       genBtn.disabled = false;
     }
-    expBtn.textContent = "下载成品视频";
+    expBtn.textContent = t("ctaVideoDownload");
     expBtn.classList.toggle("hidden", !state.videoResultDownloadUrl);
     return;
   }
 
-  // Image PPL: controls auto-apply on change, so the primary CTA is "导出 PNG"
-  // except when awaiting first AI model download, running, or retrying after an error.
+  if (state.webcamActive) {
+    genBtn.dataset.ctaAction = "image-export";
+    genBtn.textContent = t("ctaExportLiveFrame");
+    genBtn.disabled = !state.resultCanvas;
+    expBtn.classList.add("hidden");
+    return;
+  }
+
   if (state.running) {
     genBtn.dataset.ctaAction = "noop";
-    genBtn.textContent = "正在处理…";
+    genBtn.textContent = t("ctaProcessing");
     genBtn.disabled = true;
     expBtn.classList.add("hidden");
   } else if (state.awaitingModelDownload) {
-    const modelId = state.params.model || ppl.defaults?.model || "modnet_q8";
+    const modelId = getSelectedModelId(ppl, state.params);
     const spec = AI_MODELS[modelId] || AI_MODELS.modnet_q8;
     genBtn.dataset.ctaAction = "image-run";
-    genBtn.textContent = `下载 ${spec.label} 并生成`;
+    genBtn.textContent = t("ctaDownloadAndRun", { label: pick(spec, "label") });
     genBtn.disabled = false;
     expBtn.classList.add("hidden");
   } else if (state.lastRunError) {
     genBtn.dataset.ctaAction = "image-run";
-    genBtn.textContent = "重试生成";
+    genBtn.textContent = t("ctaRetry");
     genBtn.disabled = false;
-    expBtn.textContent = "导出 PNG";
+    expBtn.textContent = t("ctaExportPng");
     expBtn.classList.toggle("hidden", !state.resultCanvas);
   } else {
     genBtn.dataset.ctaAction = "image-export";
-    genBtn.textContent =
-      state.viewMode === "alpha" && state.maskCanvas ? "导出透明蒙版 PNG" : "导出 PNG";
+    if (state.viewMode === "alpha" && state.maskCanvas) {
+      const maskLbl = pick(ppl, "maskViewLabel") || t("viewAlpha");
+      genBtn.textContent = t("ctaExportMask", { label: maskLbl });
+    } else {
+      genBtn.textContent = t("ctaExportPng");
+    }
     genBtn.disabled = !state.resultCanvas;
     expBtn.classList.add("hidden");
   }
@@ -676,46 +903,65 @@ function syncSidebarCtaUi() {
 
 function updateModelPromptOverlay() {
   const overlay = $("modelPromptOverlay");
-  if (!state.ppl || !isAiMattingPpl(state.ppl) || state.resultCanvas || state.running) {
+  if (!state.ppl || !isAiPpl(state.ppl) || state.resultCanvas || state.running || state.webcamActive) {
     overlay.classList.add("hidden");
     state.awaitingModelDownload = false;
     syncSidebarCtaUi();
     return;
   }
-  const modelId = state.params.model || state.ppl.defaults?.model || "modnet_q8";
-  const spec = AI_MODELS[modelId] || AI_MODELS.modnet_q8;
-  if (isModelCached(modelId)) {
+  const modelId = getSelectedModelId(state.ppl, state.params);
+  const spec = AI_MODELS[modelId];
+  if (!spec || isModelCached(modelId)) {
     overlay.classList.add("hidden");
     state.awaitingModelDownload = false;
     syncSidebarCtaUi();
     return;
   }
   state.awaitingModelDownload = true;
-  $("modelPromptText").textContent = `首次使用需按需下载 ${spec.label} (${spec.size}) 至本地缓存，完成后可离线复用，或直接拖入你的图片开始生成。`;
-  $("modelPromptRunBtn").textContent = `下载 ${spec.label} (${spec.size}) 并生成`;
+  const label = pick(spec, "label");
+  $("modelPromptText").textContent = t("modelPromptDesc", { label, size: spec.size });
+  $("modelPromptRunBtn").textContent = t("modelPromptBtn", { label, size: spec.size });
   overlay.classList.remove("hidden");
   syncSidebarCtaUi();
+}
+
+function applyPipelineHeaderCopy() {
+  const ppl = state.ppl;
+  if (!ppl) return;
+  document.title = `${pick(ppl, "name")} — LMFlow Studio · LMFlow-AI`;
+  $("pplTitle").textContent = pick(ppl, "shortName") || pick(ppl, "name");
+  $("pplRouteBadge").textContent = `/studio/${ppl.slug}`;
+  $("sidebarBadge").textContent = pick(ppl, "nodeCountLabel") || `${(ppl.dag?.nodes || []).length}`;
+  $("sidebarDesc").textContent = pick(ppl, "heroDesc") || pick(ppl, "summary");
+  $("inspectorYamlPath").textContent = `${ppl.yamlPath}  (read-only preset)`;
+  $("staticRouteNote").textContent = `dist/${ppl.slug}/index.html · HTTP 200`;
+
+  const alphaBtn = $("alphaViewBtn");
+  if (alphaBtn) {
+    alphaBtn.classList.toggle("hidden", !ppl.supportsMaskView);
+    alphaBtn.textContent = pick(ppl, "maskViewLabel") || t("viewAlpha");
+  }
 }
 
 function openPipeline(ppl, searchStr) {
   state.ppl = ppl;
   state.params = parseParamsFromSearch(ppl, searchStr);
   state.timings = {};
+  state.lastTimeline = null;
+  state.lastRemoteTrace = null;
   state.lastRunMeta = null;
   state.lastRunError = null;
   state.resultCanvas = null;
   state.maskCanvas = null;
+  state.lastDepthBytes = null;
+  state.lastDepthDims = null;
   state.doneNodeIds = new Set();
   state.activeNodeId = null;
 
-  $("pplTitle").textContent = ppl.shortName || ppl.name;
-  $("pplRouteBadge").textContent = `/studio/${ppl.slug}`;
-  $("sidebarBadge").textContent = ppl.nodeCountLabel || `${(ppl.dag?.nodes || []).length} 节点`;
-  $("sidebarDesc").textContent = ppl.heroDesc || ppl.summary;
-  $("inspectorYamlPath").textContent = `${ppl.yamlPath}  (read-only preset)`;
-  $("staticRouteNote").textContent = `dist/${ppl.slug}/index.html · HTTP 200`;
-
+  $("focusCrosshair")?.classList.add("hidden");
+  applyPipelineHeaderCopy();
   updateRuntimeBadgeUi();
+  syncWebcamUi();
 
   const isVideo = ppl.category === "video";
   $("imageStage").classList.toggle("hidden", isVideo);
@@ -727,19 +973,17 @@ function openPipeline(ppl, searchStr) {
   }
 
   if (!isVideo) {
-    $("alphaViewBtn").classList.toggle("hidden", !ppl.supportsMaskView);
     if (!ppl.supportsMaskView && state.viewMode === "alpha") {
       state.viewMode = "compare";
       syncViewTabs();
     }
     renderSamplePills();
     loadSampleImage(ppl.defaultSample || "portrait", false);
-    // Reset afterCanvas to source until first run completes
     const ac = $("afterCanvas");
     ac.width = state.sourceCanvas.width;
     ac.height = state.sourceCanvas.height;
     ac.getContext("2d").drawImage(state.sourceCanvas, 0, 0);
-    $("afterTag").textContent = ppl.shortName || "结果";
+    $("afterTag").textContent = pick(ppl, "shortName") || t("viewResult");
     syncCompareClip();
   } else {
     $("videoCliCode").textContent = "$ " + (ppl.cliExample || `lmflow run ${ppl.yamlPath}`);
@@ -749,8 +993,8 @@ function openPipeline(ppl, searchStr) {
   refreshInspector();
 
   if (!isVideo) {
-    const modelId = state.params.model || ppl.defaults?.model || "modnet_q8";
-    if (!isAiMattingPpl(ppl) || isModelCached(modelId)) {
+    const modelId = getSelectedModelId(ppl, state.params);
+    if (!isAiPpl(ppl) || isModelCached(modelId)) {
       $("modelPromptOverlay").classList.add("hidden");
       runCurrentImagePipeline();
     } else {
@@ -766,9 +1010,10 @@ function renderSamplePills() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "sample-pill" + (s.id === state.sampleId ? " active" : "");
-    btn.textContent = s.title.replace(/^.+?([人猫赛植].*)$/, "$1").slice(0, 4);
-    btn.title = s.title + " · " + s.subtitle;
+    btn.textContent = pick(s, "shortLabel") || pick(s, "title").slice(0, 8);
+    btn.title = `${pick(s, "title")} · ${pick(s, "subtitle")}`;
     btn.addEventListener("click", () => {
+      stopWebcam(true);
       loadSampleImage(s.id, true);
     });
     wrap.appendChild(btn);
@@ -778,8 +1023,13 @@ function renderSamplePills() {
 function loadSampleImage(sampleId, shouldRun = true) {
   state.sampleId = sampleId;
   const def = SAMPLE_DEFS.find((s) => s.id === sampleId) || SAMPLE_DEFS[0];
-  state.sourceCanvas = renderSampleCanvas(def.id, 900, 600);
-  state.sourceLabel = def.title;
+  // Use a compact crisp resolution for Super-Res sample so 4x upscale shines immediately
+  const sampleW = state.ppl?.slug === "super-res" ? 360 : 900;
+  const sampleH = state.ppl?.slug === "super-res" ? 240 : 600;
+  state.sourceCanvas = renderSampleCanvas(def.id, sampleW, sampleH);
+  state.sourceLabel = pick(def, "title");
+  state.lastDepthBytes = null;
+  state.lastDepthDims = null;
   document.querySelectorAll("#samplePills .sample-pill").forEach((el, idx) => {
     el.classList.toggle("active", SAMPLE_DEFS[idx]?.id === sampleId);
   });
@@ -790,14 +1040,15 @@ function loadSampleImage(sampleId, shouldRun = true) {
 
 function loadUserImageFile(file) {
   if (!file || !file.type.startsWith("image/")) {
-    showToast("请拖入 PNG / JPG / WebP 图片文件");
+    showToast(t("toastInvalidImage"));
     return;
   }
+  stopWebcam(true);
   const url = URL.createObjectURL(file);
   const img = new Image();
   img.onload = () => {
     URL.revokeObjectURL(url);
-    const maxEdge = 1280;
+    const maxEdge = state.ppl?.slug === "super-res" ? 768 : 1280;
     let w = img.naturalWidth;
     let h = img.naturalHeight;
     if (Math.max(w, h) > maxEdge) {
@@ -812,6 +1063,8 @@ function loadUserImageFile(file) {
     state.sampleId = null;
     state.sourceCanvas = c;
     state.sourceLabel = file.name;
+    state.lastDepthBytes = null;
+    state.lastDepthDims = null;
     document.querySelectorAll("#samplePills .sample-pill").forEach((el) => el.classList.remove("active"));
     drawBeforeCanvas(c);
     refreshInspectorYamlAndCli();
@@ -822,13 +1075,15 @@ function loadUserImageFile(file) {
 
 function drawBeforeCanvas(src) {
   const c = $("beforeCanvas");
-  c.width = src.width;
-  c.height = src.height;
+  if (c.width !== src.width || c.height !== src.height) {
+    c.width = src.width;
+    c.height = src.height;
+  }
   c.getContext("2d").drawImage(src, 0, 0);
   if (src.width > 0 && src.height > 0) {
     $("compareFrame").style.setProperty("--img-ratio", String(src.width / src.height));
   }
-  $("beforeTag").textContent = `原图 · ${src.width}×${src.height}`;
+  $("beforeTag").textContent = t("beforeTag", { w: src.width, h: src.height });
   $("stageMeta").textContent = `${state.sourceLabel} · ${src.width}×${src.height}`;
 }
 
@@ -836,8 +1091,10 @@ function drawAfterCanvas() {
   const target = state.viewMode === "alpha" && state.maskCanvas ? state.maskCanvas : state.resultCanvas;
   if (!target) return;
   const c = $("afterCanvas");
-  c.width = target.width;
-  c.height = target.height;
+  if (c.width !== target.width || c.height !== target.height) {
+    c.width = target.width;
+    c.height = target.height;
+  }
   c.getContext("2d").drawImage(target, 0, 0);
   syncCompareClip();
 }
@@ -880,12 +1137,14 @@ function renderControls() {
     const val = state.params[ctrl.key];
     const group = document.createElement("div");
     group.className = "ctrl-group";
+    const ctrlLabel = pick(ctrl, "label");
+    const unitStr = pick(ctrl, "unit");
 
     if (ctrl.type === "range") {
       group.innerHTML = `
         <div class="ctrl-label-row">
-          <span>${ctrl.label}</span>
-          <span class="ctrl-val" data-val-for="${ctrl.key}">${val}${ctrl.unit ? " " + ctrl.unit : ""}</span>
+          <span>${ctrlLabel}</span>
+          <span class="ctrl-val" data-val-for="${ctrl.key}">${val}${unitStr ? " " + unitStr : ""}</span>
         </div>
         <input class="ctrl-range" type="range" min="${ctrl.min}" max="${ctrl.max}" step="${ctrl.step}" value="${val}" />
       `;
@@ -893,32 +1152,38 @@ function renderControls() {
       input.addEventListener("input", () => {
         const num = Number(input.value);
         state.params[ctrl.key] = num;
-        group.querySelector(`[data-val-for="${ctrl.key}"]`).textContent = `${num}${ctrl.unit ? " " + ctrl.unit : ""}`;
+        group.querySelector(`[data-val-for="${ctrl.key}"]`).textContent = `${num}${unitStr ? " " + unitStr : ""}`;
         refreshInspectorYamlAndCli();
       });
       input.addEventListener("change", () => {
-        if (ppl.category === "image" && !state.awaitingModelDownload) runCurrentImagePipeline();
+        if (ppl.category === "image" && !state.awaitingModelDownload && !state.webcamActive) {
+          runCurrentImagePipeline();
+        }
       });
     } else if (ctrl.type === "chips") {
-      group.innerHTML = `<div class="ctrl-label-row"><span>${ctrl.label}</span></div><div class="chip-grid"></div>`;
+      group.innerHTML = `<div class="ctrl-label-row"><span>${ctrlLabel}</span></div><div class="chip-grid"></div>`;
       const grid = group.querySelector(".chip-grid");
       for (const opt of ctrl.options || []) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "chip-btn" + (val === opt.value ? " active" : "");
-        b.textContent = opt.label;
+        b.className = "chip-btn" + (String(val) === String(opt.value) ? " active" : "");
+        b.textContent = pick(opt, "label");
         b.addEventListener("click", () => {
           state.params[ctrl.key] = opt.value;
           renderControls();
           refreshInspectorYamlAndCli();
-          if (ppl.category === "image" && !state.awaitingModelDownload) runCurrentImagePipeline();
+          if (ppl.category === "image" && !state.awaitingModelDownload && !state.webcamActive) {
+            runCurrentImagePipeline();
+          }
         });
         grid.appendChild(b);
       }
     } else if (ctrl.type === "model") {
-      group.innerHTML = `<div class="ctrl-label-row"><span>${ctrl.label}</span></div><div class="model-grid"></div>`;
+      group.innerHTML = `<div class="ctrl-label-row"><span>${ctrlLabel}</span></div><div class="model-grid"></div>`;
       const grid = group.querySelector(".model-grid");
+      const filterTask = ctrl.task || ctrl.modelFilter || getAiTaskForPpl(ppl);
       for (const [mKey, m] of Object.entries(AI_MODELS)) {
+        if (filterTask && m.task !== filterTask) continue;
         const cached = isModelCached(mKey);
         const b = document.createElement("button");
         b.type = "button";
@@ -926,17 +1191,17 @@ function renderControls() {
         b.className = "model-card" + (val === mKey ? " active" : "");
         b.innerHTML = `
           <div class="model-card-head">
-            <strong>${m.label}</strong>
-            <em class="model-mini-tag ${cached ? "cached" : "remote"}">${cached ? "已缓存" : "按需"}</em>
+            <strong>${pick(m, "label")}</strong>
+            <em class="model-mini-tag ${cached ? "cached" : "remote"}">${cached ? t("modelCached") : t("modelOnDemandShort")}</em>
           </div>
           <span>${m.size}</span>
         `;
-        b.title = m.hint;
+        b.title = pick(m, "hint");
         b.addEventListener("click", () => {
           state.params[ctrl.key] = mKey;
           renderControls();
           refreshInspectorYamlAndCli();
-          if (ppl.category === "image") {
+          if (ppl.category === "image" && !state.webcamActive) {
             if (!state.awaitingModelDownload || isModelCached(mKey)) {
               runCurrentImagePipeline();
             } else {
@@ -949,7 +1214,7 @@ function renderControls() {
     } else if (ctrl.type === "swatches") {
       group.innerHTML = `
         <div class="ctrl-label-row">
-          <span>${ctrl.label}</span>
+          <span>${ctrlLabel}</span>
           <span class="ctrl-val">${String(val || "").toUpperCase()}</span>
         </div>
         <div class="swatch-row"></div>
@@ -965,7 +1230,9 @@ function renderControls() {
           state.params[ctrl.key] = hex;
           renderControls();
           refreshInspectorYamlAndCli();
-          if (ppl.category === "image" && !state.awaitingModelDownload) runCurrentImagePipeline();
+          if (ppl.category === "image" && !state.awaitingModelDownload && !state.webcamActive) {
+            runCurrentImagePipeline();
+          }
         });
         row.appendChild(b);
       }
@@ -973,8 +1240,8 @@ function renderControls() {
       group.innerHTML = `
         <label class="toggle-row">
           <div class="toggle-meta">
-            <strong>${ctrl.label}</strong>
-            <span>${ctrl.hint || ""}</span>
+            <strong>${ctrlLabel}</strong>
+            <span>${pick(ctrl, "hint")}</span>
           </div>
           <input type="checkbox" ${val ? "checked" : ""} />
         </label>
@@ -983,7 +1250,9 @@ function renderControls() {
       cb.addEventListener("change", () => {
         state.params[ctrl.key] = cb.checked;
         refreshInspectorYamlAndCli();
-        if (ppl.category === "image" && !state.awaitingModelDownload) runCurrentImagePipeline();
+        if (ppl.category === "image" && !state.awaitingModelDownload && !state.webcamActive) {
+          runCurrentImagePipeline();
+        }
       });
     }
 
@@ -992,7 +1261,7 @@ function renderControls() {
 }
 
 /* ==========================================================
-   RUN REAL LMFLOW WASM + ONNX IMAGE PIPELINE
+   RUN REAL LMFLOW ENGINE IMAGE PIPELINE
    ========================================================== */
 async function runCurrentImagePipeline() {
   if (!state.ppl || state.ppl.category !== "image" || !state.sourceCanvas) return;
@@ -1012,36 +1281,47 @@ async function runCurrentImagePipeline() {
   banner.classList.remove("hidden");
   barTrack.classList.add("hidden");
   barFill.style.width = "0%";
-  $("progressText").textContent = `正在运行 ${state.ppl.name}…`;
+  $("progressText").textContent = t("progressDefault", { name: pick(state.ppl, "name") });
 
   try {
-    const out = await runStudioPipeline(state.ppl, state.sourceCanvas, state.params, (evt) => {
-      if (token !== state.runToken) return;
-      if (evt.stage) $("progressText").textContent = evt.stage;
-      if (evt.download && typeof evt.download.percent === "number") {
-        barTrack.classList.remove("hidden");
-        barFill.style.width = `${Math.min(100, Math.max(2, evt.download.percent))}%`;
-      } else if (evt.nodeId && evt.nodeId !== "onnx") {
-        barTrack.classList.add("hidden");
-      }
-      if (evt.nodeId) {
-        if (evt.done) {
-          state.doneNodeIds.add(evt.nodeId);
-          if (evt.ms !== undefined) state.timings[evt.nodeId] = evt.ms;
-        } else {
-          state.activeNodeId = evt.nodeId;
+    const out = await runStudioPipeline(
+      state.ppl,
+      state.sourceCanvas,
+      state.params,
+      (evt) => {
+        if (token !== state.runToken) return;
+        if (evt.stage) $("progressText").textContent = evt.stage;
+        if (evt.download && typeof evt.download.percent === "number") {
+          barTrack.classList.remove("hidden");
+          barFill.style.width = `${Math.min(100, Math.max(2, evt.download.percent))}%`;
+        } else if (evt.nodeId && evt.nodeId !== "onnx" && evt.nodeId !== "sr_ai") {
+          barTrack.classList.add("hidden");
         }
-        renderDagInspector();
-      }
-    });
+        if (evt.nodeId) {
+          if (evt.done) {
+            state.doneNodeIds.add(evt.nodeId);
+            if (evt.ms !== undefined) state.timings[evt.nodeId] = evt.ms;
+          } else {
+            state.activeNodeId = evt.nodeId;
+          }
+          renderDagInspector();
+        }
+      },
+      { lang: getLang() }
+    );
     if (token !== state.runToken) return;
 
     state.resultCanvas = out.resultCanvas;
     state.maskCanvas = out.maskCanvas || null;
+    state.lastDepthBytes = out.depthBytes || null;
+    state.lastDepthDims =
+      out.depthWidth && out.depthHeight ? { w: out.depthWidth, h: out.depthHeight } : null;
     state.timings = out.timings || state.timings;
+    state.lastTimeline = out.timeline || null;
     state.lastRunMeta = {
       engineLabel: out.engineLabel,
       ep: out.ep,
+      backend: out.backend,
       steps: out.steps,
       cacheHit: out.cacheHit,
       abiVersion: out.abiVersion,
@@ -1050,12 +1330,23 @@ async function runCurrentImagePipeline() {
     for (const n of state.ppl.dag?.nodes || []) state.doneNodeIds.add(n.id);
 
     const totalMs = Object.values(state.timings).reduce((a, b) => a + Number(b || 0), 0);
-    const cacheTag = out.cacheHit ? " · 蒙版缓存" : "";
-    $("afterTag").textContent = `${state.ppl.shortName} · ${totalMs.toFixed(1)} ms${cacheTag}`;
+    const cacheTag = out.cacheHit
+      ? state.ppl.slug === "depth-bokeh"
+        ? t("cacheHitDepth")
+        : state.ppl.slug === "super-res"
+        ? t("cacheHitSr")
+        : t("cacheHitMatte")
+      : "";
+    const outResTag =
+      state.ppl.slug === "super-res" && out.width && out.height
+        ? ` · ${out.width}×${out.height}`
+        : "";
+    $("afterTag").textContent = `${pick(state.ppl, "shortName")}${outResTag} · ${totalMs.toFixed(1)} ms${cacheTag}`;
 
     updateRuntimeBadgeUi();
     renderControls();
     drawAfterCanvas();
+    syncDepthRefocusHintUi();
     refreshInspector();
   } catch (err) {
     console.error(err);
@@ -1064,7 +1355,7 @@ async function runCurrentImagePipeline() {
       state.lastRunError = err?.message || String(err);
       updateModelPromptOverlay();
     }
-    showToast("管线执行出错：" + (err?.message || err));
+    showToast(t("toastRunErr", { msg: err?.message || err }));
   } finally {
     if (token === state.runToken) {
       state.running = false;
@@ -1073,6 +1364,46 @@ async function runCurrentImagePipeline() {
       syncSidebarCtaUi();
     }
   }
+}
+
+/* ==========================================================
+   DEPTH CLICK-TO-REFOCUS
+   ========================================================== */
+function handleDepthClickRefocus(clientX, clientY) {
+  if (state.ppl?.slug !== "depth-bokeh" || !state.lastDepthBytes || !state.lastDepthDims) return false;
+  const frame = $("compareFrame");
+  const rect = frame.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+
+  const u = Math.min(0.999, Math.max(0, (clientX - rect.left) / rect.width));
+  const v = Math.min(0.999, Math.max(0, (clientY - rect.top) / rect.height));
+  const ix = Math.floor(u * state.lastDepthDims.w);
+  const iy = Math.floor(v * state.lastDepthDims.h);
+  const sampled = state.lastDepthBytes[iy * state.lastDepthDims.w + ix] / 255;
+  const focusDepth = Math.round(sampled * 100) / 100;
+
+  state.params.focus_depth = focusDepth;
+  const cross = $("focusCrosshair");
+  if (cross) {
+    cross.style.left = `${(u * 100).toFixed(2)}%`;
+    cross.style.top = `${(v * 100).toFixed(2)}%`;
+    cross.classList.remove("hidden", "pulse");
+    void cross.offsetWidth;
+    cross.classList.add("pulse");
+  }
+  renderControls();
+  refreshInspectorYamlAndCli();
+  showToast(
+    t("depthRefocusToast", {
+      depth: focusDepth.toFixed(2),
+      x: Math.round(u * 100),
+      y: Math.round(v * 100),
+    })
+  );
+  if (!state.webcamActive) {
+    runCurrentImagePipeline();
+  }
+  return true;
 }
 
 /* ==========================================================
@@ -1086,14 +1417,18 @@ function syncVideoStageUi() {
     banner.classList.toggle("connected", connected);
     if (connected) {
       const caps = remote.capabilities || {};
-      const ffTag = caps.tools?.ffmpeg ? "FFmpeg 可用" : "未检测到 FFmpeg";
-      $("videoEngineTitle").textContent = `已连接 LMFlow 引擎 v${caps.version || ""}（${remote.kernels.length} 个原生算子 · ${ffTag}）`;
-      $("videoEngineSub").textContent = `引擎地址：${remote.endpoint} · 选择本地视频后点击右侧“运行视频管线”即可直接处理。`;
-      $("openVideoEngineModalBtn").textContent = "管理连接";
+      const ffTag = caps.tools?.ffmpeg ? t("ffmpegReady") : t("ffmpegMissing");
+      $("videoEngineTitle").textContent = t("videoEngineConnectedTitle", {
+        version: caps.version || "",
+        count: remote.kernels.length,
+        ffTag,
+      });
+      $("videoEngineSub").textContent = t("videoEngineConnectedSub", { endpoint: remote.endpoint });
+      $("openVideoEngineModalBtn").textContent = t("videoEngineManageBtn");
     } else {
-      $("videoEngineTitle").textContent = "未连接本机 / 远程 LMFlow 引擎";
-      $("videoEngineSub").innerHTML = "在终端运行 <code>lmflow studio --open</code> 即可自动配对，直接上传视频并实时查看进度与成品。";
-      $("openVideoEngineModalBtn").textContent = "连接引擎";
+      $("videoEngineTitle").textContent = t("videoEngineDisconnectedTitle");
+      $("videoEngineSub").innerHTML = t("videoEngineDisconnectedSubHtml");
+      $("openVideoEngineModalBtn").textContent = t("videoEngineConnectBtn");
     }
   }
 
@@ -1149,12 +1484,12 @@ async function runCurrentVideoPipeline() {
   const remote = getRemoteEngineState();
   if (remote.status !== "connected") {
     openRuntimeModal();
-    showToast("请先连接本机或远程 lmflow studio 引擎");
+    showToast(t("toastConnectFirst"));
     return;
   }
   if (!state.videoFile) {
     $("videoFileInput").click();
-    showToast("请先选择要处理的本地视频");
+    showToast(t("toastPickVideoFirst"));
     return;
   }
   if (state.videoJobRunning) return;
@@ -1168,23 +1503,24 @@ async function runCurrentVideoPipeline() {
   state.videoJobLogs = [];
   state.videoResultUrl = null;
   state.videoResultDownloadUrl = null;
+  state.lastRemoteTrace = null;
   $("videoJobLogs").classList.add("hidden");
   $("videoJobLogs").textContent = "";
   state.doneNodeIds = new Set();
-  state.activeNodeId = "decode";
+  state.activeNodeId = state.ppl.dag?.nodes?.[0]?.id || "read";
   renderDagInspector();
   syncVideoStageUi();
 
   try {
     updateVideoJobPanel({
-      statusText: `正在上传视频：${state.videoFile.name}…`,
+      statusText: t("videoUploading", { name: state.videoFile.name }),
       meta: "0%",
       percent: 4,
       running: true,
     });
     const uploaded = await uploadFileToRemoteEngine(state.videoFile, (p) => {
       updateVideoJobPanel({
-        statusText: `正在上传视频至引擎：${p.percent}%`,
+        statusText: t("videoUploadPct", { pct: p.percent }),
         meta: `${(p.loaded / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(1)} MB`,
         percent: Math.round(p.percent * 0.3),
         running: true,
@@ -1193,7 +1529,7 @@ async function runCurrentVideoPipeline() {
 
     const yaml = hydrateYaml(state.ppl, state.params, { width: 1280, height: 720 });
     updateVideoJobPanel({
-      statusText: "已上传完成，正在提交 LMFlow 管线任务…",
+      statusText: t("videoSubmitted"),
       meta: uploaded.upload_id,
       percent: 34,
       running: true,
@@ -1208,7 +1544,7 @@ async function runCurrentVideoPipeline() {
     });
     state.videoJobId = created.job_id;
     updateVideoJobPanel({
-      statusText: "LMFlow 引擎正在执行管线…",
+      statusText: t("videoRunning"),
       meta: created.job_id,
       percent: 40,
       running: true,
@@ -1217,7 +1553,7 @@ async function runCurrentVideoPipeline() {
     state.videoJobWatcher = watchRemoteJob(created.job_id, {
       onStatus: (ev) => {
         updateVideoJobPanel({
-          statusText: ev.message || "正在执行…",
+          statusText: ev.message || t("videoRunning"),
           meta: created.job_id,
           percent: typeof ev.progress === "number" ? 35 + ev.progress * 0.65 : undefined,
           running: true,
@@ -1226,7 +1562,7 @@ async function runCurrentVideoPipeline() {
       onProgress: (ev) => {
         const pct = typeof ev.progress === "number" ? 35 + ev.progress * 0.65 : 55;
         updateVideoJobPanel({
-          statusText: ev.message || `处理进度 ${Math.round(ev.progress || 0)}%`,
+          statusText: ev.message || t("videoProgressPct", { pct: Math.round(ev.progress || 0) }),
           meta: `${Math.round(ev.progress || 0)}%`,
           percent: pct,
           running: true,
@@ -1235,7 +1571,7 @@ async function runCurrentVideoPipeline() {
       onLog: (ev) => {
         if (ev.line) updateVideoJobPanel({ running: true, logLine: ev.line });
       },
-      onDone: (snap) => {
+      onDone: async (snap) => {
         state.videoJobRunning = false;
         state.videoJobWatcher = null;
         state.activeNodeId = null;
@@ -1246,23 +1582,32 @@ async function runCurrentVideoPipeline() {
           state.videoResultDownloadUrl = buildRemoteOutputUrl(snap.job_id, { download: true });
           setVideoPlayerMode("result");
           updateVideoJobPanel({
-            statusText: "视频管线执行完成，已切换为成品流式回放",
+            statusText: t("videoDonePlay"),
             meta: elapsed,
             percent: 100,
             stateClass: "done",
             running: false,
           });
-          showToast("视频处理完成，可直接播放或下载成品");
+          showToast(t("toastVideoDone"));
         } else {
           updateVideoJobPanel({
-            statusText: "管线执行完成（未检测到视频输出文件）",
+            statusText: t("videoDoneNoFile"),
             meta: elapsed,
             percent: 100,
             stateClass: "done",
             running: false,
           });
         }
-        renderDagInspector();
+
+        // Fetch real native lmflow Chrome Trace Event JSON for Waterfall Timeline Profiler!
+        try {
+          const traceJson = await fetchRemoteJobTrace(snap.job_id);
+          state.lastRemoteTrace = traceJson;
+        } catch {
+          // Trace file may be absent if native CLI was started without trace
+        }
+
+        refreshInspector();
         syncVideoStageUi();
       },
       onCancelled: (snap) => {
@@ -1270,7 +1615,7 @@ async function runCurrentVideoPipeline() {
         state.videoJobWatcher = null;
         state.activeNodeId = null;
         updateVideoJobPanel({
-          statusText: snap?.message || "任务已取消",
+          statusText: snap?.message || t("videoCancelled"),
           meta: created.job_id,
           stateClass: "error",
           running: false,
@@ -1282,15 +1627,15 @@ async function runCurrentVideoPipeline() {
         state.videoJobRunning = false;
         state.videoJobWatcher = null;
         state.activeNodeId = null;
-        const errMsg = snap?.message || snap?.diagnostics?.[0]?.message || "视频管线执行失败";
+        const errMsg = snap?.message || snap?.diagnostics?.[0]?.message || t("videoCancelled");
         updateVideoJobPanel({
-          statusText: "执行失败：" + errMsg,
+          statusText: t("videoFailedPrefix", { msg: errMsg }),
           meta: snap?.elapsed_ms ? `${snap.elapsed_ms} ms` : "",
           stateClass: "error",
           running: false,
           logLine: errMsg,
         });
-        showToast("视频任务失败：" + errMsg);
+        showToast(t("toastVideoFail", { msg: errMsg }));
         renderDagInspector();
         syncVideoStageUi();
       },
@@ -1300,7 +1645,7 @@ async function runCurrentVideoPipeline() {
     state.activeNodeId = null;
     const msg = err?.message || String(err);
     updateVideoJobPanel({
-      statusText: "提交失败：" + msg,
+      statusText: t("videoSubmitFailedPrefix", { msg }),
       stateClass: "error",
       running: false,
       logLine: msg,
@@ -1312,7 +1657,7 @@ async function runCurrentVideoPipeline() {
 }
 
 /* ==========================================================
-   READ-ONLY PIPELINE INSPECTOR (DAG / YAML / TIMING)
+   READ-ONLY PIPELINE INSPECTOR (DAG / TIMELINE / YAML / TIMING)
    ========================================================== */
 function renderDagInspector() {
   if (!state.ppl?.dag) return;
@@ -1320,6 +1665,29 @@ function renderDagInspector() {
     activeNodeId: state.activeNodeId,
     doneIds: state.doneNodeIds,
     timings: state.timings,
+    lang: getLang(),
+    cacheHit: Boolean(state.lastRunMeta?.cacheHit),
+  });
+}
+
+function renderTimelineInspector() {
+  const container = $("timelineContainer");
+  if (!container) return;
+  renderTimelineView(container, {
+    localTimeline: state.lastTimeline,
+    remoteTrace: state.lastRemoteTrace,
+    lang: getLang(),
+    onExportTrace: (rawTrace) => {
+      const slug = state.ppl?.slug || "pipeline";
+      const blob = new Blob([JSON.stringify(rawTrace, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `lmflow-${slug}-trace.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(t("timelineExported"));
+    },
   });
 }
 
@@ -1327,7 +1695,7 @@ function refreshInspectorYamlAndCli() {
   if (!state.ppl) return;
   const w = state.sourceCanvas?.width || 900;
   const h = state.sourceCanvas?.height || 600;
-  $("yamlSummaryText").textContent = state.ppl.dag?.summary || state.ppl.yamlPath;
+  $("yamlSummaryText").textContent = pick(state.ppl.dag, "summary") || state.ppl.yamlPath;
   $("yamlCode").textContent = hydrateYaml(state.ppl, state.params, { width: w, height: h });
 
   const overrides = Object.entries(state.params)
@@ -1347,12 +1715,12 @@ function renderTimingInspector() {
   if (state.lastRunMeta) {
     const totalMs = Object.values(state.timings).reduce((a, b) => a + Number(b || 0), 0);
     const pills = [
-      { text: `引擎: ${state.lastRunMeta.engineLabel}`, hi: true },
-      { text: `总耗时: ${totalMs.toFixed(1)} ms`, hi: false },
-      { text: `调度步数: ${state.lastRunMeta.steps} 步`, hi: false },
+      { text: t("timingEngine", { label: state.lastRunMeta.engineLabel }), hi: true },
+      { text: t("timingTotal", { ms: totalMs.toFixed(1) }), hi: false },
+      { text: t("timingSteps", { steps: state.lastRunMeta.steps }), hi: false },
     ];
     if (state.lastRunMeta.cacheHit) {
-      pills.push({ text: "蒙版缓存命中 (0 ms)", hi: true });
+      pills.push({ text: t("timingCacheHit"), hi: true });
     }
     for (const p of pills) {
       const span = document.createElement("span");
@@ -1371,19 +1739,58 @@ function renderTimingInspector() {
     card.className = "timing-card";
     const valStr =
       ms === 0 && state.lastRunMeta?.cacheHit && (n.id === "pre" || n.id === "onnx")
-        ? "cached"
+        ? t("timingCached")
         : ms !== undefined
         ? Number(ms).toFixed(2) + " ms"
         : "--";
-    card.innerHTML = `<span>${n.title} <em class="mono-dim">(${n.kernel})</em></span><strong>${valStr}</strong>`;
+    card.innerHTML = `<span>${pick(n, "title")} <em class="mono-dim">(${n.kernel})</em></span><strong>${valStr}</strong>`;
     list.appendChild(card);
   }
 }
 
 function refreshInspector() {
   renderDagInspector();
+  renderTimelineInspector();
   refreshInspectorYamlAndCli();
   renderTimingInspector();
+}
+
+function syncInspectorCollapsedUi() {
+  $("inspectorDrawer").classList.toggle("collapsed", state.inspectorCollapsed);
+  $("toggleInspectorText").textContent = state.inspectorCollapsed ? t("inspectorExpand") : t("inspectorCollapse");
+  $("toggleInspectorArrow").textContent = state.inspectorCollapsed ? "▴" : "▾";
+}
+
+function refreshAllLocalizedUi() {
+  applyStaticI18n();
+  updateRuntimeBadgeUi();
+  if (!state.activeSlug) {
+    document.title = t("siteTitle");
+    renderGallery();
+  } else if (state.ppl) {
+    applyPipelineHeaderCopy();
+    if (state.ppl.category === "image") {
+      renderSamplePills();
+      if (state.sampleId) {
+        const def = SAMPLE_DEFS.find((s) => s.id === state.sampleId);
+        if (def) state.sourceLabel = pick(def, "title");
+      } else if (state.webcamActive) {
+        state.sourceLabel = t("liveCameraSource");
+      }
+      if (state.sourceCanvas) drawBeforeCanvas(state.sourceCanvas);
+      updateModelPromptOverlay();
+    } else {
+      syncVideoStageUi();
+    }
+    renderControls();
+    syncWebcamUi();
+    syncSidebarCtaUi();
+    syncInspectorCollapsedUi();
+    refreshInspector();
+  }
+  if (!$("runtimeModal").classList.contains("hidden")) {
+    renderRuntimeModal();
+  }
 }
 
 /* ==========================================================
@@ -1398,6 +1805,10 @@ function wireEvents() {
     e.preventDefault();
     navigateTo(null);
   });
+
+  $("galleryLangBtn")?.addEventListener("click", () => toggleLang());
+  $("pplLangBtn")?.addEventListener("click", () => toggleLang());
+  onLangChange(() => refreshAllLocalizedUi());
 
   $("galleryTabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".cat-pill");
@@ -1415,7 +1826,7 @@ function wireEvents() {
     if (copyBtn) {
       e.preventDefault();
       const slug = copyBtn.dataset.copySlug;
-      copyText(buildShareUrl(slug), `已复制直达链接：/studio/${slug}`);
+      copyText(buildShareUrl(slug), t("toastCopyLink", { slug }));
       return;
     }
     const openEl = e.target.closest("[data-open]");
@@ -1428,13 +1839,34 @@ function wireEvents() {
 
   $("copyCleanShareBtn").addEventListener("click", () => {
     if (!state.ppl) return;
-    copyText(buildShareUrl(state.ppl.slug), `已复制分享链接：/studio/${state.ppl.slug}`);
+    copyText(buildShareUrl(state.ppl.slug), t("toastCopyShareLink", { slug: state.ppl.slug }));
   });
   $("copyParamShareBtn").addEventListener("click", () => {
     if (!state.ppl) return;
     const shareUrl = buildShareUrl(state.ppl.slug, state.params, state.ppl.defaults);
     window.history.replaceState({ slug: state.ppl.slug }, "", shareUrl);
-    copyText(shareUrl, "已复制带当前参数的直达分享链接");
+    copyText(shareUrl, t("toastCopyParamLink"));
+  });
+
+  // Live Webcam controls
+  $("webcamToggleBtn")?.addEventListener("click", () => {
+    if (state.webcamActive) stopWebcam();
+    else startWebcam();
+  });
+  $("webcamStopBtn")?.addEventListener("click", () => stopWebcam());
+  $("webcamPauseBtn")?.addEventListener("click", () => {
+    if (!state.webcamActive) return;
+    state.webcamPaused = webcam.togglePause();
+    syncWebcamUi();
+    if (state.webcamPaused) showToast(t("webcamFrozen"));
+  });
+  $("webcamFlipBtn")?.addEventListener("click", async () => {
+    if (!state.webcamActive) return;
+    try {
+      await webcam.flipCamera();
+    } catch (err) {
+      showToast(t("webcamDenied", { msg: err?.message || err }));
+    }
   });
 
   $("uploadTriggerBtn").addEventListener("click", () => $("fileInput").click());
@@ -1461,8 +1893,9 @@ function wireEvents() {
     if (f) loadUserImageFile(f);
   });
 
+  // Compare slider + Depth Bokeh Click-to-Refocus
   let dragging = false;
-  let touchTapStart = null;
+  let frameTapStart = null;
   const updateSlider = (clientX) => {
     const rect = $("compareFrame").getBoundingClientRect();
     if (!rect.width) return;
@@ -1472,7 +1905,7 @@ function wireEvents() {
   $("splitLine").addEventListener("pointerdown", (e) => {
     e.preventDefault();
     dragging = true;
-    touchTapStart = null;
+    frameTapStart = null;
     try {
       $("splitLine").setPointerCapture(e.pointerId);
     } catch {
@@ -1481,25 +1914,37 @@ function wireEvents() {
     updateSlider(e.clientX);
   });
   $("compareFrame").addEventListener("pointerdown", (e) => {
-    if (state.viewMode !== "compare" || e.target.closest("#splitLine")) return;
+    if (e.target.closest("#splitLine")) return;
+    const isDepthTap = state.ppl?.slug === "depth-bokeh" && Boolean(state.lastDepthBytes);
+    if (isDepthTap) {
+      frameTapStart = { x: e.clientX, y: e.clientY, mode: "depth" };
+      return;
+    }
+    if (state.viewMode !== "compare") return;
     if (e.pointerType === "mouse") {
       e.preventDefault();
       dragging = true;
       updateSlider(e.clientX);
     } else {
-      touchTapStart = { x: e.clientX, y: e.clientY };
+      frameTapStart = { x: e.clientX, y: e.clientY, mode: "split" };
     }
   });
   window.addEventListener("pointermove", (e) => {
     if (dragging) updateSlider(e.clientX);
   });
   const endSliderDrag = (e) => {
-    if (!dragging && touchTapStart && state.viewMode === "compare" && e.type === "pointerup") {
-      const dist = Math.hypot(e.clientX - touchTapStart.x, e.clientY - touchTapStart.y);
-      if (dist < 10) updateSlider(e.clientX);
+    if (!dragging && frameTapStart && e.type === "pointerup") {
+      const dist = Math.hypot(e.clientX - frameTapStart.x, e.clientY - frameTapStart.y);
+      if (dist < 10) {
+        if (frameTapStart.mode === "depth") {
+          handleDepthClickRefocus(e.clientX, e.clientY);
+        } else if (state.viewMode === "compare") {
+          updateSlider(e.clientX);
+        }
+      }
     }
     dragging = false;
-    touchTapStart = null;
+    frameTapStart = null;
   };
   window.addEventListener("pointerup", endSliderDrag);
   window.addEventListener("pointercancel", endSliderDrag);
@@ -1519,16 +1964,17 @@ function wireEvents() {
   const exportCurrentImagePng = () => {
     const target = state.viewMode === "alpha" && state.maskCanvas ? state.maskCanvas : state.resultCanvas;
     if (!target || !state.ppl) {
-      showToast("结果尚未生成，请稍候或先加载模型");
+      showToast(t("toastNoResult"));
       return;
     }
     const isMask = state.viewMode === "alpha" && state.maskCanvas;
-    const filename = isMask ? `lmflow-${state.ppl.slug}-alpha.png` : `lmflow-${state.ppl.slug}.png`;
+    const suffix = isMask ? (state.ppl.slug === "depth-bokeh" ? "-depth" : "-alpha") : "";
+    const filename = `lmflow-${state.ppl.slug}${suffix}.png`;
     const a = document.createElement("a");
     a.href = target.toDataURL("image/png");
     a.download = filename;
     a.click();
-    showToast(`已导出 ${filename}`);
+    showToast(t("toastExported", { name: filename }));
   };
 
   $("generateBtn").addEventListener("click", () => {
@@ -1550,14 +1996,14 @@ function wireEvents() {
   $("exportBtn").addEventListener("click", () => {
     if (state.ppl?.category === "video") {
       if (!state.videoResultDownloadUrl) {
-        showToast("请先运行视频管线后再下载成品");
+        showToast(t("toastNeedVideoResult"));
         return;
       }
       const a = document.createElement("a");
       a.href = state.videoResultDownloadUrl;
       a.download = `lmflow-${state.ppl.slug}.mp4`;
       a.click();
-      showToast("开始下载成品视频");
+      showToast(t("toastStartVideoDownload"));
       return;
     }
     exportCurrentImagePng();
@@ -1583,7 +2029,7 @@ function wireEvents() {
     setTimeout(() => $("remoteEndpointInput")?.focus(), 50);
   });
   $("copyStudioStartBtn").addEventListener("click", () => {
-    copyText("lmflow studio --open", "已复制启动命令：lmflow studio --open");
+    copyText("lmflow studio --open", t("toastCopyStudioCmd"));
   });
   $("videoViewToggle").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-video-view]");
@@ -1594,9 +2040,9 @@ function wireEvents() {
     if (!state.videoJobId) return;
     try {
       await cancelRemoteJob(state.videoJobId);
-      showToast("已请求取消视频任务");
+      showToast(t("toastCancelSent"));
     } catch (err) {
-      showToast("取消失败：" + (err?.message || err));
+      showToast(t("toastCancelErr", { msg: err?.message || err }));
     }
   });
   $("clearVideoJobBtn").addEventListener("click", () => {
@@ -1613,28 +2059,27 @@ function wireEvents() {
     if (e.dataTransfer?.files?.[0]) openVideoFile(e.dataTransfer.files[0]);
   });
   $("copyVideoCliTopBtn").addEventListener("click", () => {
-    copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), "已复制原生 lmflow CLI 命令");
+    copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), t("toastCopyCli"));
   });
   $("copyVideoCliBtn").addEventListener("click", () => {
-    copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), "已复制原生 lmflow CLI 命令");
+    copyText($("videoCliCode").textContent.replace(/^\$\s*/, ""), t("toastCopyCli"));
   });
 
   // Inspector drawer tabs & collapse
-  const syncInspectorCollapsedUi = () => {
-    $("inspectorDrawer").classList.toggle("collapsed", state.inspectorCollapsed);
-    $("toggleInspectorText").textContent = state.inspectorCollapsed ? "展开面板" : "收起面板";
-    $("toggleInspectorArrow").textContent = state.inspectorCollapsed ? "▴" : "▾";
-  };
   document.querySelectorAll(".insp-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.inspectorTab = btn.dataset.tab;
       document.querySelectorAll(".insp-tab").forEach((b) => b.classList.toggle("active", b === btn));
       $("tabDag").classList.toggle("hidden", state.inspectorTab !== "dag");
+      $("tabTimeline").classList.toggle("hidden", state.inspectorTab !== "timeline");
       $("tabYaml").classList.toggle("hidden", state.inspectorTab !== "yaml");
       $("tabTiming").classList.toggle("hidden", state.inspectorTab !== "timing");
       if (state.inspectorCollapsed) {
         state.inspectorCollapsed = false;
         syncInspectorCollapsedUi();
+      }
+      if (state.inspectorTab === "timeline") {
+        renderTimelineInspector();
       }
     });
   });
@@ -1644,10 +2089,10 @@ function wireEvents() {
     syncInspectorCollapsedUi();
   });
   $("copyYamlBtn").addEventListener("click", () => {
-    copyText($("yamlCode").textContent, "已复制 Graph YAML");
+    copyText($("yamlCode").textContent, t("toastCopyYaml"));
   });
   $("copyCliBtn").addEventListener("click", () => {
-    copyText($("inspectorCliCode").textContent.replace(/^\$\s*/, ""), "已复制 CLI 运行命令");
+    copyText($("inspectorCliCode").textContent.replace(/^\$\s*/, ""), t("toastCopyCli"));
   });
 
   // Runtime & Model Cache modal
@@ -1663,13 +2108,13 @@ function wireEvents() {
       await clearStudioModelCache();
       renderRuntimeModal();
       renderControls();
-      showToast("已清空本地模型缓存");
+      showToast(t("toastCacheCleared"));
     } catch (err) {
-      showToast("清空缓存失败：" + (err?.message || err));
+      showToast(t("toastCacheClearErr", { msg: err?.message || err }));
     }
   });
   $("copyStudioCmdBtn").addEventListener("click", () => {
-    copyText($("rtStudioCmdText").textContent, "已复制启动命令：lmflow studio --open");
+    copyText($("rtStudioCmdText").textContent, t("toastCopyStudioCmd"));
   });
   const submitRemoteConnect = async () => {
     try {
@@ -1677,9 +2122,9 @@ function wireEvents() {
         $("remoteEndpointInput").value,
         $("remoteTokenInput").value
       );
-      showToast(`已连接 LMFlow 引擎 v${caps.version}（${(caps.kernels || []).length} 个算子）`);
+      showToast(t("toastConnected", { version: caps.version, count: (caps.kernels || []).length }));
     } catch (err) {
-      showToast(err?.message || "连接引擎失败");
+      showToast(err?.message || t("toastConnectErr"));
     }
   };
   $("connectRemoteBtn").addEventListener("click", submitRemoteConnect);
@@ -1688,7 +2133,7 @@ function wireEvents() {
   });
   $("disconnectRemoteBtn").addEventListener("click", () => {
     disconnectRemoteEngine();
-    showToast("已断开本机/远程引擎连接");
+    showToast(t("toastDisconnected"));
   });
 
   subscribeRemoteEngine(() => {
@@ -1701,45 +2146,47 @@ function wireEvents() {
   window.addEventListener("hashchange", async () => {
     const res = await bootstrapRemoteEngineFromHash();
     if (res.paired && res.connected) {
-      showToast("已通过配对链接自动连接本机 LMFlow 引擎");
+      showToast(t("toastAutoPaired"));
     } else if (res.paired && res.error) {
-      showToast("自动连接失败：" + res.error);
+      showToast(t("toastAutoPairErr", { msg: res.error }));
     }
   });
 
   window.addEventListener("popstate", () => {
     syncRouteView(detectRouteSlug());
   });
+  window.addEventListener("beforeunload", () => stopWebcam(true));
 }
 
 // Boot!
 $("galleryBrandLink").href = getBasePath();
 $("backToGalleryBtn").href = getBasePath();
+applyStaticI18n();
 wireEvents();
 syncRouteView(detectRouteSlug());
 
 // Auto-pair if opened via `lmflow studio --open` (#engine=...&token=...) or restore session
 bootstrapRemoteEngineFromHash().then((res) => {
   if (res.paired && res.connected) {
-    showToast("已自动连接本机 LMFlow 引擎");
+    showToast(t("toastAutoPaired"));
   } else if (res.paired && res.error) {
-    showToast("自动连接失败：" + res.error);
+    showToast(t("toastAutoPairErr", { msg: res.error }));
   }
 });
 
-// Initialize Rust LMFlow WASM engine in background worker immediately
+// Initialize LMFlow engine in background worker immediately
 initStudioEngine()
   .then(() => {
     updateRuntimeBadgeUi();
-    if (state.ppl && isAiMattingPpl(state.ppl)) {
+    if (state.ppl && isAiPpl(state.ppl)) {
       renderControls();
-      const modelId = state.params.model || state.ppl.defaults?.model || "modnet_q8";
+      const modelId = getSelectedModelId(state.ppl, state.params);
       if (state.awaitingModelDownload && isModelCached(modelId)) {
         runCurrentImagePipeline();
       }
     }
   })
   .catch((err) => {
-    console.error("[studio] WASM engine init failed:", err);
-    showToast("LMFlow-AI 引擎初始化失败：" + (err?.message || err));
+    console.error("[studio] engine init failed:", err);
+    showToast(t("toastEngineInitErr", { msg: err?.message || err }));
   });

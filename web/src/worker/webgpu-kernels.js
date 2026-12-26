@@ -18,7 +18,7 @@
  */
 
 const UNIFORM_STRIDE = 256; // WebGPU minUniformBufferOffsetAlignment
-const UNIFORM_SLOTS = 20;
+const UNIFORM_SLOTS = 28;
 const TIMESTAMP_CAPACITY = 16; // Up to 8 logical LMFlow nodes (start + end)
 
 const COMMON_WGSL = /* wgsl */ `
@@ -684,6 +684,107 @@ function isSoftwareAdapter(adapter) {
   return /swiftshader|llvmpipe|softpipe|lavapipe|microsoft basic render|warp/i.test(desc);
 }
 
+
+const DEPTH_WGSL = COMMON_WGSL + /* wgsl */ `
+struct DepthPrepParams {
+  w: u32,
+  h: u32,
+  boost: f32,
+  _pad0: f32,
+};
+
+@group(0) @binding(0) var<uniform> dp_u: DepthPrepParams;
+@group(0) @binding(1) var<storage, read> dp_rgba: array<u32>;
+@group(0) @binding(2) var<storage, read_write> dp_dst: array<vec4<f32>>;
+
+@compute @workgroup_size(16, 16)
+fn depth_highlight_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= dp_u.w || gid.y >= dp_u.h) { return; }
+  let ci = gid.y * dp_u.w + gid.x;
+  let px = unpack_rgba(dp_rgba[ci]);
+  var rgb = px.xyz;
+  if (dp_u.boost > 0.001) {
+    let lum = (0.299 * rgb.x + 0.587 * rgb.y + 0.114 * rgb.z) * (1.0 / 255.0);
+    let hi = clamp((lum - 0.72) / 0.28, 0.0, 1.0);
+    let gain = 1.0 + hi * hi * dp_u.boost;
+    rgb = rgb * gain;
+  }
+  dp_dst[ci] = vec4<f32>(rgb, px.w);
+}
+
+struct DepthBokehParams {
+  w: u32,
+  h: u32,
+  mode: u32,        // 0 = optical, 1 = portrait_pop, 2 = depth_fog, 3 = tilt_shift
+  _pad0: u32,
+  focus_depth: f32,
+  focus_range: f32,
+  inv_span: f32,
+  inv_h: f32,
+  fog_r: f32,
+  fog_g: f32,
+  fog_b: f32,
+  _pad1: f32,
+};
+
+@group(0) @binding(0) var<uniform> db_u: DepthBokehParams;
+@group(0) @binding(1) var<storage, read> db_src: array<u32>;
+@group(0) @binding(2) var<storage, read> db_depth: array<f32>;
+@group(0) @binding(3) var<storage, read> db_b1: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> db_b2: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> db_b3: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> db_dst: array<u32>;
+
+@compute @workgroup_size(16, 16)
+fn depth_bokeh_compose(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= db_u.w || gid.y >= db_u.h) { return; }
+  let ci = gid.y * db_u.w + gid.x;
+  let orig = unpack_rgba(db_src[ci]);
+  let d = clamp(db_depth[ci], 0.0, 1.0);
+  let yn = (f32(gid.y) + 0.5) * db_u.inv_h;
+
+  var raw_dist = abs(d - db_u.focus_depth);
+  if (db_u.mode == 3u) {
+    let band_dist = abs(yn - (1.0 - db_u.focus_depth));
+    raw_dist = band_dist * 0.72 + raw_dist * 0.28;
+  }
+
+  let t = clamp((raw_dist - db_u.focus_range * 0.5) * db_u.inv_span * 1.45, 0.0, 1.0);
+  let coc = t * t * (3.0 - 2.0 * t);
+
+  let c0 = orig.xyz;
+  let c1 = db_b1[ci].xyz;
+  let c2 = db_b2[ci].xyz;
+  let c3 = db_b3[ci].xyz;
+
+  let scaled = coc * 3.0;
+  var rgb = c0;
+  if (scaled <= 1.0) {
+    rgb = mix(c0, c1, scaled);
+  } else if (scaled <= 2.0) {
+    rgb = mix(c1, c2, scaled - 1.0);
+  } else {
+    rgb = mix(c2, c3, clamp(scaled - 2.0, 0.0, 1.0));
+  }
+
+  if (db_u.mode == 1u) {
+    let in_focus = 1.0 - coc;
+    let lum = 0.299 * rgb.x + 0.587 * rgb.y + 0.114 * rgb.z;
+    let sat_gain = 1.0 + in_focus * 0.10 - coc * 0.14;
+    let bri_gain = 1.0 + in_focus * 0.04 - coc * 0.10;
+    let sat = vec3<f32>(lum) + (rgb - vec3<f32>(lum)) * sat_gain;
+    rgb = vec3<f32>(sat.x * bri_gain, sat.y * bri_gain, sat.z * (bri_gain + coc * 0.03));
+  } else if (db_u.mode == 2u) {
+    let far = clamp(1.0 - d, 0.0, 1.0);
+    let fog = clamp(far * far * 0.52, 0.0, 0.58);
+    let fog_c = vec3<f32>(db_u.fog_r, db_u.fog_g, db_u.fog_b);
+    rgb = mix(rgb, fog_c, fog);
+  }
+
+  db_dst[ci] = pack_rgba(vec4<f32>(rgb, orig.w));
+}
+`;
+
 class UniformSlab {
   constructor(device) {
     this.device = device;
@@ -740,6 +841,7 @@ export class WebGpuStudioEngine {
 
     this.cartoonPipes = null;
     this.mattingPipes = null;
+    this.depthPipes = null;
 
     this.pool = null;
     this.uploadedImageKey = null;
@@ -838,6 +940,7 @@ export class WebGpuStudioEngine {
     this.initPromise = null;
     this.cartoonPipes = null;
     this.mattingPipes = null;
+    this.depthPipes = null;
     this._destroyPool();
     this.matteBuf?.destroy();
     this.matteBuf = null;
@@ -870,7 +973,7 @@ export class WebGpuStudioEngine {
     this.uploadedImageKey = null;
   }
 
-  _ensurePool(w, h, needVec4) {
+  _ensurePool(w, h, needVec4, needDepth = false) {
     const n = w * h;
     const rgbaBytes = n * 4;
     const vec4Bytes = n * 16;
@@ -898,6 +1001,11 @@ export class WebGpuStudioEngine {
           usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         });
       }
+      if (needDepth && !this.pool.vec4D) {
+        const S = GPUBufferUsage.STORAGE;
+        this.pool.vec4D = this.device.createBuffer({ size: vec4Bytes, usage: S });
+        this.pool.vec4E = this.device.createBuffer({ size: vec4Bytes, usage: S });
+      }
       return this.pool;
     }
 
@@ -919,6 +1027,8 @@ export class WebGpuStudioEngine {
       vec4A: null,
       vec4B: null,
       vec4C: null,
+      vec4D: null,
+      vec4E: null,
       packedAlpha: null,
       readAlpha: null,
     };
@@ -928,6 +1038,10 @@ export class WebGpuStudioEngine {
       pool.vec4C = d.createBuffer({ size: vec4Bytes, usage: S });
       pool.packedAlpha = d.createBuffer({ size: packedAlphaBytes, usage: S | GPUBufferUsage.COPY_SRC });
       pool.readAlpha = d.createBuffer({ size: packedAlphaBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    }
+    if (needDepth) {
+      pool.vec4D = d.createBuffer({ size: vec4Bytes, usage: S });
+      pool.vec4E = d.createBuffer({ size: vec4Bytes, usage: S });
     }
     this.pool = pool;
     return pool;
@@ -1000,6 +1114,19 @@ export class WebGpuStudioEngine {
       silhouetteCompose: mk("silhouette_compose"),
     };
     return this.mattingPipes;
+  }
+
+  _ensureDepthPipelines() {
+    if (this.depthPipes) return this.depthPipes;
+    const d = this.device;
+    const mod = d.createShaderModule({ label: "lmflow-studio-depth", code: DEPTH_WGSL });
+    const mk = (entryPoint) =>
+      d.createComputePipeline({ layout: "auto", compute: { module: mod, entryPoint } });
+    this.depthPipes = {
+      highlightPrep: mk("depth_highlight_prep"),
+      bokehCompose: mk("depth_bokeh_compose"),
+    };
+    return this.depthPipes;
   }
 
   _dispatch2d(encoder, pipeline, bindings, wgX, wgY, tsWrites = undefined) {
@@ -1586,4 +1713,216 @@ export class WebGpuStudioEngine {
       steps: 3,
     };
   }
+  async runDepthBokehPost(
+    rgba,
+    w,
+    h,
+    rawDepth,
+    dw,
+    dh,
+    params = {},
+    opts = {}
+  ) {
+    if (!this.ready) throw new Error("WebGPU engine not initialized");
+    const tWall0 = performance.now();
+    const pool = this._ensurePool(w, h, true, true);
+    const mPipes = this._ensureMattingPipelines();
+    const dPipes = this._ensureDepthPipelines();
+    this._uploadSourceRgba(pool, rgba, opts.imageKey || null);
+    const depthBuf = this._uploadMatte(rawDepth, dw, dh, opts.depthCacheKey || null);
+
+    const guidedRadius = Math.round(clampNum(params.guided_radius, 0, 12, 4));
+    const eps = clampNum(params.eps, 1e-5, 0.2, 0.002);
+    const focusDepth = clampNum(params.focus_depth, 0.0, 1.0, 0.78);
+    const focusRange = clampNum(params.focus_range, 0.02, 0.45, 0.14);
+    const aperture = clampNum(params.aperture, 0.0, 28.0, 14.0);
+    const highlightBoost = clampNum(params.highlight_boost, 0.0, 1.0, 0.35);
+    const modeStr = String(params.bokeh_mode || "optical").toLowerCase();
+    const mode =
+      modeStr === "portrait_pop" ? 1 : modeStr === "depth_fog" ? 2 : modeStr === "tilt_shift" ? 3 : 0;
+    const fogRgb = parseHexRgb(params.fog_color, [219, 234, 254]);
+
+    const rMax = Math.round(aperture);
+    const rad1 = Math.max(rMax > 0 ? 1 : 0, Math.round(aperture * 0.28));
+    const rad2 = Math.max(rad1, Math.round(aperture * 0.60));
+    const rad3 = rMax;
+
+    const minV = opts.depthMinMax ? opts.depthMinMax.min : 0.0;
+    const invSpanNorm = opts.depthMinMax ? opts.depthMinMax.invSpan : 1.0;
+
+    const nU32 = Math.ceil(pool.n / 4);
+    const slab = this.slab;
+    slab.reset();
+
+    const uUpsample = slab.alloc(32, (dv, o) => {
+      dv.setUint32(o + 0, w, true);
+      dv.setUint32(o + 4, h, true);
+      dv.setUint32(o + 8, dw, true);
+      dv.setUint32(o + 12, dh, true);
+      dv.setFloat32(o + 16, minV, true);
+      dv.setFloat32(o + 20, invSpanNorm, true);
+      dv.setFloat32(o + 24, 1.0, true);
+      dv.setUint32(o + 28, 0, true);
+    });
+    const uDim = slab.alloc(16, (dv, o) => {
+      dv.setUint32(o + 0, w, true);
+      dv.setUint32(o + 4, h, true);
+    });
+    const allocBox = (rad, axis) =>
+      slab.alloc(16, (dv, o) => {
+        dv.setUint32(o + 0, w, true);
+        dv.setUint32(o + 4, h, true);
+        dv.setInt32(o + 8, rad, true);
+        dv.setUint32(o + 12, axis, true);
+      });
+    const uBoxRefH = guidedRadius > 0 ? allocBox(guidedRadius, 0) : null;
+    const uBoxRefV = guidedRadius > 0 ? allocBox(guidedRadius, 1) : null;
+    const uGuided = slab.alloc(16, (dv, o) => {
+      dv.setUint32(o + 0, w, true);
+      dv.setUint32(o + 4, h, true);
+      dv.setFloat32(o + 8, eps, true);
+      dv.setFloat32(o + 12, 1.0, true);
+    });
+    const uPackAlpha = slab.alloc(16, (dv, o) => {
+      dv.setUint32(o + 0, pool.n, true);
+      dv.setUint32(o + 4, nU32, true);
+    });
+    const uPrep = slab.alloc(16, (dv, o) => {
+      dv.setUint32(o + 0, w, true);
+      dv.setUint32(o + 4, h, true);
+      dv.setFloat32(o + 8, highlightBoost * 0.65, true);
+    });
+
+    const uR1H = allocBox(rad1, 0);
+    const uR1V = allocBox(rad1, 1);
+    const uR2H = allocBox(rad2, 0);
+    const uR2V = allocBox(rad2, 1);
+    const uR3H = allocBox(rad3, 0);
+    const uR3V = allocBox(rad3, 1);
+
+    const invSpanCoc = 1.0 / Math.max(1.0 - focusRange, 0.08);
+    const uBokeh = slab.alloc(48, (dv, o) => {
+      dv.setUint32(o + 0, w, true);
+      dv.setUint32(o + 4, h, true);
+      dv.setUint32(o + 8, mode, true);
+      dv.setUint32(o + 12, 0, true);
+      dv.setFloat32(o + 16, focusDepth, true);
+      dv.setFloat32(o + 20, focusRange, true);
+      dv.setFloat32(o + 24, invSpanCoc, true);
+      dv.setFloat32(o + 28, 1.0 / Math.max(1, h), true);
+      dv.setFloat32(o + 32, fogRgb[0], true);
+      dv.setFloat32(o + 36, fogRgb[1], true);
+      dv.setFloat32(o + 40, fogRgb[2], true);
+    });
+
+    slab.flush();
+
+    const wgX = Math.ceil(w / 16);
+    const wgY = Math.ceil(h / 16);
+    const enc = this.device.createCommandEncoder({ label: "depth-bokeh-post" });
+
+    // Node 1: depth_norm (upsample + optional GuidedFilter + pack depth u8)
+    this._dispatch2d(
+      enc,
+      mPipes.upsample,
+      [uUpsample, { buffer: depthBuf }, { buffer: pool.scalarA }],
+      wgX,
+      wgY,
+      this._tsDesc(0, null)
+    );
+    if (guidedRadius > 0) {
+      this._dispatch2d(enc, mPipes.guidedPrepare, [uDim, { buffer: pool.srcRgba }, { buffer: pool.scalarA }, { buffer: pool.vec4A }], wgX, wgY);
+      this._dispatch2d(enc, mPipes.boxMean, [uBoxRefH, { buffer: pool.vec4A }, { buffer: pool.vec4B }], wgX, wgY);
+      this._dispatch2d(enc, mPipes.boxMean, [uBoxRefV, { buffer: pool.vec4B }, { buffer: pool.vec4C }], wgX, wgY);
+      this._dispatch2d(enc, mPipes.guidedAb, [uGuided, { buffer: pool.vec4C }, { buffer: pool.vec4B }], wgX, wgY);
+      this._dispatch2d(enc, mPipes.boxMean, [uBoxRefH, { buffer: pool.vec4B }, { buffer: pool.vec4C }], wgX, wgY);
+      this._dispatch2d(enc, mPipes.boxMean, [uBoxRefV, { buffer: pool.vec4C }, { buffer: pool.vec4B }], wgX, wgY);
+      this._dispatch2d(enc, mPipes.guidedApply, [uGuided, { buffer: pool.vec4B }, { buffer: pool.vec4A }, { buffer: pool.scalarA }], wgX, wgY);
+    }
+    this._dispatch2d(
+      enc,
+      mPipes.packAlpha,
+      [uPackAlpha, { buffer: pool.scalarA }, { buffer: pool.scalarB }, { buffer: pool.packedAlpha }],
+      Math.ceil(nU32 / 64),
+      1,
+      this._tsDesc(null, 1)
+    );
+
+    // Node 2: bokeh (highlight prep -> 3-level blur pyramid -> optical CoC composite)
+    this._dispatch2d(
+      enc,
+      dPipes.highlightPrep,
+      [uPrep, { buffer: pool.srcRgba }, { buffer: pool.vec4D }],
+      wgX,
+      wgY,
+      this._tsDesc(2, null)
+    );
+    // Blur level 1 -> vec4A
+    this._dispatch2d(enc, mPipes.boxMean, [uR1H, { buffer: pool.vec4D }, { buffer: pool.vec4E }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR1V, { buffer: pool.vec4E }, { buffer: pool.vec4A }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR1H, { buffer: pool.vec4A }, { buffer: pool.vec4E }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR1V, { buffer: pool.vec4E }, { buffer: pool.vec4A }], wgX, wgY);
+
+    // Blur level 2 -> vec4B
+    this._dispatch2d(enc, mPipes.boxMean, [uR2H, { buffer: pool.vec4D }, { buffer: pool.vec4E }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR2V, { buffer: pool.vec4E }, { buffer: pool.vec4B }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR2H, { buffer: pool.vec4B }, { buffer: pool.vec4E }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR2V, { buffer: pool.vec4E }, { buffer: pool.vec4B }], wgX, wgY);
+
+    // Blur level 3 -> vec4C
+    this._dispatch2d(enc, mPipes.boxMean, [uR3H, { buffer: pool.vec4D }, { buffer: pool.vec4E }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR3V, { buffer: pool.vec4E }, { buffer: pool.vec4C }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR3H, { buffer: pool.vec4C }, { buffer: pool.vec4E }], wgX, wgY);
+    this._dispatch2d(enc, mPipes.boxMean, [uR3V, { buffer: pool.vec4E }, { buffer: pool.vec4C }], wgX, wgY);
+
+    this._dispatch2d(
+      enc,
+      dPipes.bokehCompose,
+      [
+        uBokeh,
+        { buffer: pool.srcRgba },
+        { buffer: pool.scalarB },
+        { buffer: pool.vec4A },
+        { buffer: pool.vec4B },
+        { buffer: pool.vec4C },
+        { buffer: pool.rgbaA },
+      ],
+      wgX,
+      wgY,
+      this._tsDesc(null, 3)
+    );
+
+    enc.copyBufferToBuffer(pool.rgbaA, 0, pool.readRgba, 0, pool.rgbaBytes);
+    enc.copyBufferToBuffer(pool.packedAlpha, 0, pool.readAlpha, 0, pool.packedAlphaBytes);
+
+    const nodeNames = ["depth_norm", "bokeh"];
+    if (this.hasTimestamp && this.querySet) {
+      enc.resolveQuerySet(this.querySet, 0, nodeNames.length * 2, this.queryResolveBuf, 0);
+      enc.copyBufferToBuffer(this.queryResolveBuf, 0, this.queryReadBuf, 0, nodeNames.length * 2 * 8);
+    }
+
+    this.device.queue.submit([enc.finish()]);
+    await Promise.all([
+      pool.readRgba.mapAsync(GPUMapMode.READ),
+      pool.readAlpha.mapAsync(GPUMapMode.READ),
+    ]);
+    const outRgba = new Uint8Array(pool.readRgba.getMappedRange().slice(0, pool.rgbaBytes));
+    const outDepth = new Uint8Array(pool.readAlpha.getMappedRange().slice(0, pool.n));
+    pool.readRgba.unmap();
+    pool.readAlpha.unmap();
+
+    const wallMs = performance.now() - tWall0;
+    const { timings, nodeStats } = await this._readTimestamps(nodeNames, wallMs);
+
+    return {
+      rgba: outRgba,
+      alpha: outDepth,
+      width: w,
+      height: h,
+      timings,
+      nodeStats,
+      steps: 2,
+    };
+  }
 }
+

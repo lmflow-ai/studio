@@ -5,8 +5,10 @@
 
 mod buffer;
 mod cartoon;
+mod depth;
 mod matting;
 mod pixelate;
+mod superres;
 
 use std::collections::HashMap;
 use std::sync::Once;
@@ -41,6 +43,13 @@ pub fn register_all_kernels() {
         let _ = register_kernel::<matting::StudioGuidedRefine>("StudioGuidedRefine");
         let _ = register_kernel::<matting::StudioMatteCompose>("StudioMatteCompose");
         let _ = register_kernel::<matting::StudioSilhouetteCompose>("StudioSilhouetteCompose");
+
+        let _ = register_kernel::<depth::StudioDepthNormalize>("StudioDepthNormalize");
+        let _ = register_kernel::<depth::StudioDepthBokeh>("StudioDepthBokeh");
+
+        let _ = register_kernel::<superres::StudioSrTilePreprocess>("StudioSrTilePreprocess");
+        let _ = register_kernel::<superres::StudioSrScaleFinish>("StudioSrScaleFinish");
+        let _ = register_kernel::<superres::StudioDetailEnhance>("StudioDetailEnhance");
     });
 }
 
@@ -231,6 +240,40 @@ fn run_postprocess_graph_inner(
     Ok((bytes.to_vec(), alpha_bytes, ow, oh, telemetry))
 }
 
+fn run_dual_rgba_graph_inner(
+    yaml: &str,
+    rgba_a: &[u8],
+    wa: usize,
+    ha: usize,
+    rgba_b: &[u8],
+    wb: usize,
+    hb: usize,
+) -> lmflow::Result<(Vec<u8>, usize, usize, GraphTelemetry)> {
+    register_all_kernels();
+    let cfg = prepare_wasm_config(yaml)?;
+    let graph = Graph::from_config(cfg)?;
+    let out = graph.add_poller("out")?;
+    graph.start()?;
+
+    let pkt_a = make_rgba(wa, ha, rgba_a)?.at(Timestamp(0));
+    let pkt_b = make_rgba(wb, hb, rgba_b)?.at(Timestamp(0));
+    graph.input("rgba")?.send(pkt_a)?;
+    graph.input("sr_rgba")?.send(pkt_b)?;
+    graph.close_all_inputs();
+    let steps = pump_to_completion(&graph);
+
+    if let Some(err) = graph.last_error() {
+        return Err(Error::Kernel(err));
+    }
+
+    let out_pkt = out
+        .try_next()
+        .ok_or_else(|| Error::Kernel("dual-rgba graph produced no packet on port `out`".into()))?;
+    let (ow, oh, bytes) = read_rgba(&out_pkt)?;
+    let telemetry = collect_telemetry(&graph, steps);
+    Ok((bytes.to_vec(), ow, oh, telemetry))
+}
+
 fn map_err(err: Error) -> JsValue {
     js_sys::Error::new(&err.to_string()).into()
 }
@@ -348,6 +391,51 @@ pub fn run_postprocess_graph(
         let alpha_arr = Uint8Array::from(alpha.as_slice());
         Reflect::set(&res, &JsValue::from_str("alpha"), &alpha_arr)?;
     }
+    Reflect::set(&res, &JsValue::from_str("width"), &JsValue::from(ow as u32))?;
+    Reflect::set(&res, &JsValue::from_str("height"), &JsValue::from(oh as u32))?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("nodeStatsJson"),
+        &JsValue::from_str(&telemetry.stats_json),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("dot"),
+        &JsValue::from_str(&telemetry.dot),
+    )?;
+    Reflect::set(
+        &res,
+        &JsValue::from_str("steps"),
+        &JsValue::from(telemetry.steps as u32),
+    )?;
+    Ok(res.into())
+}
+
+/// Execute a dual-RGBA LMFlow YAML graph (Super-Resolution scale finish + detail enhancement).
+#[wasm_bindgen]
+pub fn run_dual_rgba_graph(
+    yaml: &str,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    sr_rgba: &[u8],
+    sr_width: u32,
+    sr_height: u32,
+) -> std::result::Result<JsValue, JsValue> {
+    let (out_bytes, ow, oh, telemetry) = run_dual_rgba_graph_inner(
+        yaml,
+        rgba,
+        width as usize,
+        height as usize,
+        sr_rgba,
+        sr_width as usize,
+        sr_height as usize,
+    )
+    .map_err(map_err)?;
+
+    let res = Object::new();
+    let arr = Uint8Array::from(out_bytes.as_slice());
+    Reflect::set(&res, &JsValue::from_str("rgba"), &arr)?;
     Reflect::set(&res, &JsValue::from_str("width"), &JsValue::from(ow as u32))?;
     Reflect::set(&res, &JsValue::from_str("height"), &JsValue::from(oh as u32))?;
     Reflect::set(
@@ -600,5 +688,104 @@ output_ports: [out, refined_alpha]
             mid_alpha_count > 10,
             "expected preserved soft alpha edge pixels (no hard binarization), got {mid_alpha_count}"
         );
+    }
+
+    #[test]
+    fn depth_bokeh_graph_end_to_end() {
+        let (w, h) = (64, 48);
+        let rgba = synthetic_rgba(w, h);
+        // Synthetic depth map (32x32): center near (10.0), outer far (1.0)
+        let mut raw_depth = vec![1.0f32; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                let dx = x as f32 - 16.0;
+                let dy = y as f32 - 16.0;
+                if dx * dx + dy * dy < 81.0 {
+                    raw_depth[y * 32 + x] = 10.0;
+                }
+            }
+        }
+        let depth_yaml = r##"
+executors:
+  - { name: wasm, type: DelegatingExecutor }
+nodes:
+  - name: depth_norm
+    kernel: StudioDepthNormalize
+    executor: wasm
+    input_ports: [rgba, matte]
+    output_ports: [refined_alpha]
+    options: { guided_radius: 3, eps: 0.002 }
+  - name: bokeh
+    kernel: StudioDepthBokeh
+    executor: wasm
+    input_ports: [rgba, refined_alpha]
+    output_ports: [out]
+    options: { focus_depth: 0.9, focus_range: 0.15, aperture: 8.0, bokeh_mode: "optical", highlight_boost: 0.35 }
+input_ports: [rgba, matte]
+output_ports: [out, refined_alpha]
+"##;
+        let (out, depth_u8, ow, oh, tele) =
+            run_postprocess_graph_inner(depth_yaml, &rgba, w, h, &raw_depth, 32, 32).unwrap();
+        assert_eq!((ow, oh), (w, h));
+        let dmap = depth_u8.expect("depth map should be returned on refined_alpha");
+        assert_eq!(dmap.len(), w * h);
+        assert!(tele.stats_json.contains("StudioDepthNormalize"));
+        assert!(tele.stats_json.contains("StudioDepthBokeh"));
+        // Center is near (high depth), corner is far (low depth)
+        let center_d = dmap[(h / 2) * w + (w / 2)];
+        let corner_d = dmap[0];
+        assert!(center_d > 200, "expected near center depth > 200, got {center_d}");
+        assert!(corner_d < 60, "expected far corner depth < 60, got {corner_d}");
+        assert_eq!(out.len(), w * h * 4);
+    }
+
+    #[test]
+    fn super_res_graph_end_to_end() {
+        let (w, h) = (32, 24);
+        let rgba = synthetic_rgba(w, h);
+        let pre_yaml = r#"
+executors:
+  - { name: wasm, type: DelegatingExecutor }
+nodes:
+  - name: tile_pre
+    kernel: StudioSrTilePreprocess
+    executor: wasm
+    input_ports: [rgba]
+    output_ports: [tensor]
+    options: { tile_x: 0, tile_y: 0, tile_w: 16, tile_h: 16 }
+input_ports: [rgba]
+output_ports: [tensor]
+"#;
+        let (tensor, dims, _) = run_preprocess_graph_inner(pre_yaml, &rgba, w, h).unwrap();
+        assert_eq!(dims, [1, 3, 16, 16]);
+        assert!(tensor.iter().all(|v| (0.0..=1.0).contains(v)));
+
+        // Simulated 4x AI output (128x96) downsampled to supersampled 2x (64x48) + detail enhanced
+        let sr_rgba = synthetic_rgba(w * 4, h * 4);
+        let post_yaml = r#"
+executors:
+  - { name: wasm, type: DelegatingExecutor }
+nodes:
+  - name: scale_finish
+    kernel: StudioSrScaleFinish
+    executor: wasm
+    input_ports: [sr_rgba]
+    output_ports: [sr_scaled]
+    options: { target_width: 64, target_height: 48 }
+  - name: detail_enhance
+    kernel: StudioDetailEnhance
+    executor: wasm
+    input_ports: [rgba, sr_scaled]
+    output_ports: [out]
+    options: { sharpen: 0.3, natural_blend: 0.1 }
+input_ports: [rgba, sr_rgba]
+output_ports: [out]
+"#;
+        let (out, ow, oh, tele) =
+            run_dual_rgba_graph_inner(post_yaml, &rgba, w, h, &sr_rgba, w * 4, h * 4).unwrap();
+        assert_eq!((ow, oh), (64, 48));
+        assert_eq!(out.len(), 64 * 48 * 4);
+        assert!(tele.stats_json.contains("StudioSrScaleFinish"));
+        assert!(tele.stats_json.contains("StudioDetailEnhance"));
     }
 }

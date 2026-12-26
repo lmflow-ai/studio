@@ -7,8 +7,15 @@
     <title>LMFlow Studio — LMFlow-AI</title>
     <meta
       name="description"
-      content="LMFlow Studio by LMFlow-AI — 开箱即用的图像与视频处理工坊，全部计算在浏览器本地完成，图片不上传，点开即用。"
+      content="LMFlow Studio by LMFlow-AI — Interactive zero-upload image, webcam & video pipelines powered by LMFlow. Depth Bokeh, 4× AI Super-Resolution, Portrait Matting, Hair Silhouette, Cartoonize & Pixelate."
     />
+    <meta property="og:title" content="LMFlow Studio — LMFlow-AI" />
+    <meta
+      property="og:description"
+      content="Open a link, run a real LMFlow visual pipeline locally with zero uploads — Depth Bokeh, 4× AI Super-Resolution, Matting, Silhouette, Live Webcam & Native Video."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
@@ -31,10 +38,10 @@
           </span>
         </a>
 
-        <nav class="category-tabs" id="galleryTabs" aria-label="PPL 分类筛选">
-          <button class="cat-pill active" data-cat="all" type="button">全部 PPL <span id="countAll">0</span></button>
-          <button class="cat-pill" data-cat="image" type="button">图像处理 <span id="countImage">0</span></button>
-          <button class="cat-pill" data-cat="video" type="button">视频处理 <span id="countVideo">0</span></button>
+        <nav class="category-tabs" id="galleryTabs" aria-label="Pipeline category filter">
+          <button class="cat-pill active" data-cat="all" type="button"><span data-i18n="catAll">全部</span> <span id="countAll">0</span></button>
+          <button class="cat-pill" data-cat="image" type="button"><span data-i18n="catImage">图像管线</span> <span id="countImage">0</span></button>
+          <button class="cat-pill" data-cat="video" type="button"><span data-i18n="catVideo">视频管线</span> <span id="countVideo">0</span></button>
         </nav>
 
         <div class="topbar-right">
@@ -43,12 +50,13 @@
               <circle cx="9" cy="9" r="6" />
               <path d="M13.5 13.5L17 17" stroke-linecap="round" />
             </svg>
-            <input id="gallerySearch" type="search" placeholder="搜索预制 PPL / 算子名…" autocomplete="off" />
+            <input id="gallerySearch" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="搜索预制 PPL / 算子名…" autocomplete="off" />
           </label>
-          <button class="runtime-pill" id="galleryRuntimeBtn" type="button" title="查看 LMFlow-AI 本地运行状态与模型缓存">
+          <button class="lang-toggle-btn" id="galleryLangBtn" type="button" title="Switch language">EN</button>
+          <button class="runtime-pill" id="galleryRuntimeBtn" type="button">
             <span class="status-dot"></span>
-            <span class="runtime-label">正在准备引擎…</span>
-            <span class="runtime-label-short">准备中…</span>
+            <span class="runtime-label" data-i18n="enginePreparing">正在准备引擎…</span>
+            <span class="runtime-label-short" data-i18n="enginePreparingShort">准备中…</span>
           </button>
         </div>
       </header>
@@ -56,34 +64,34 @@
       <main class="gallery-main">
         <section class="gallery-hero">
           <div class="hero-copy">
-            <h1>开箱即用的 LMFlow-AI 创意工坊</h1>
-            <p>
-              点开任意功能卡片或直接分享链接即可使用 —— 由 <strong>LMFlow-AI</strong> 引擎在浏览器本地极速处理，无需安装，图片不离开你的设备。
+            <h1 data-i18n="heroTitle">打开一个链接，直接运行一条 LMFlow 管线</h1>
+            <p data-i18n="heroDesc">
+              内置深度景深、AI 超分、抠像、发丝剪影、实时摄像头与本机视频管线。零上传纯本地运行，每条管线都对应真实可复用的 LMFlow Graph YAML 与时间线剖析。
             </p>
           </div>
           <div class="hero-stats">
             <div class="stat-chip">
-              <strong id="statOnline" class="tone-emerald">4</strong>
-              <span>在线直跑</span>
+              <strong id="statOnline" class="tone-emerald">6</strong>
+              <span data-i18n="statOnlineLabel">在线直跑管线</span>
             </div>
             <div class="stat-chip">
-              <strong id="statKernels" class="tone-sky">13</strong>
-              <span>内置算子</span>
+              <strong id="statKernels" class="tone-sky">18</strong>
+              <span data-i18n="statKernelsLabel">LMFlow 算子</span>
             </div>
             <div class="stat-chip">
-              <strong class="tone-amber">100% 本地</strong>
-              <span>零数据上传</span>
+              <strong class="tone-amber" data-i18n="statPrivacyVal">0 上传</strong>
+              <span data-i18n="statPrivacyLabel">本地隐私运行</span>
             </div>
           </div>
         </section>
 
-        <section class="ppl-grid" id="pplGrid" aria-label="预制算子管线列表"></section>
+        <section class="ppl-grid" id="pplGrid" aria-label="Preset pipelines"></section>
       </main>
 
       <footer class="studio-footer">
-        <a href="https://github.com/lmflow-ai" target="_blank" rel="noopener noreferrer" class="footer-brand">
+        <a href="https://github.com/lmflow-ai/lmflow" target="_blank" rel="noopener noreferrer" class="footer-brand">
           <img src="/favicon.svg" alt="" width="18" height="18" />
-          <span>Powered by <strong>LMFlow-AI</strong></span>
+          <span>Powered by <strong>LMFlow-AI</strong> · <span data-i18n="footerNote">全链路基于 LMFlow 图调度引擎本地运行 · 无需上传文件</span></span>
         </a>
       </footer>
     </div>
@@ -94,23 +102,24 @@
     <div id="pplView" class="view-root hidden">
       <header class="topbar ppl-topbar">
         <div class="ppl-nav-left">
-          <a id="backToGalleryBtn" class="btn-ghost btn-back" href="./" aria-label="返回 Studio 广场">
+          <a id="backToGalleryBtn" class="btn-ghost btn-back" href="./">
             <span aria-hidden="true">←</span>
-            <span class="back-label">Studio 广场</span>
+            <span class="back-label" data-i18n="backLabel">全部 PPL</span>
           </a>
-          <h1 id="pplTitle" class="ppl-page-title">发丝级 AI 剪影</h1>
+          <h1 id="pplTitle" class="ppl-page-title">LMFlow Pipeline</h1>
           <span id="pplRouteBadge" class="route-pill">/studio/silhouette</span>
         </div>
 
         <div class="topbar-right">
-          <button class="btn-share-top" id="copyCleanShareBtn" type="button" aria-label="复制分享链接">
-            <span class="share-label-full">复制分享链接</span>
-            <span class="share-label-short">分享</span>
+          <button class="lang-toggle-btn" id="pplLangBtn" type="button" title="Switch language">EN</button>
+          <button class="btn-share-top" id="copyCleanShareBtn" type="button">
+            <span class="share-label-full" data-i18n="shareCleanBtn">复制直达链接</span>
+            <span class="share-label-short" data-i18n="shareCleanShort">链接</span>
           </button>
-          <button class="runtime-pill runtime-clickable" id="pplRuntimeBtn" type="button" title="查看 LMFlow-AI 本地运行状态与模型缓存">
+          <button class="runtime-pill runtime-clickable" id="pplRuntimeBtn" type="button">
             <span class="status-dot" id="pplRuntimeDot"></span>
-            <span class="runtime-label" id="pplRuntimeLabel">正在准备引擎…</span>
-            <span class="runtime-label-short" id="pplRuntimeLabelShort">准备中…</span>
+            <span class="runtime-label" id="pplRuntimeLabel" data-i18n="enginePreparing">正在准备引擎…</span>
+            <span class="runtime-label-short" id="pplRuntimeLabelShort" data-i18n="enginePreparingShort">准备中…</span>
             <span class="caret" aria-hidden="true">▾</span>
           </button>
         </div>
@@ -123,21 +132,26 @@
           <div id="imageStage" class="stage-inner">
             <div class="stage-toolbar">
               <div class="sample-strip">
-                <span class="strip-label">内置样例：</span>
+                <span class="strip-label" data-i18n="samplesLabel">样例</span>
                 <div class="sample-pills" id="samplePills"></div>
               </div>
 
               <div class="stage-actions-row">
+                <button class="btn-webcam-inline hidden" id="webcamToggleBtn" type="button">
+                  <span class="webcam-dot" aria-hidden="true"></span>
+                  <span id="webcamBtnLabel" data-i18n="webcamBtn">实时摄像头</span>
+                </button>
+
                 <button class="btn-upload-inline" id="uploadTriggerBtn" type="button">
-                  <span class="upload-label-full">+ 拖入 / 选择本地图片</span>
-                  <span class="upload-label-short">+ 上传图片</span>
+                  <span class="upload-label-full">+ <span data-i18n="uploadBtn">上传图片</span></span>
+                  <span class="upload-label-short">+ <span data-i18n="uploadShort">上传</span></span>
                 </button>
                 <input id="fileInput" type="file" accept="image/*" hidden />
 
                 <div class="view-segmented" id="viewSegmented" role="tablist">
-                  <button class="seg-btn active" data-view="compare" type="button">对比</button>
-                  <button class="seg-btn" data-view="result" type="button">结果</button>
-                  <button class="seg-btn" data-view="alpha" id="alphaViewBtn" type="button">Alpha</button>
+                  <button class="seg-btn active" data-view="compare" type="button" data-i18n="viewCompare">对比</button>
+                  <button class="seg-btn" data-view="result" type="button" data-i18n="viewResult">结果</button>
+                  <button class="seg-btn" data-view="alpha" id="alphaViewBtn" type="button" data-i18n="viewAlpha">Alpha</button>
                 </div>
               </div>
             </div>
@@ -149,28 +163,52 @@
                   <canvas id="afterCanvas"></canvas>
                 </div>
                 <div class="split-line" id="splitLine">
-                  <div class="split-handle" aria-label="拖动对比滑块">◀ ▶</div>
+                  <div class="split-handle" aria-label="Drag to compare">◀ ▶</div>
                 </div>
+                <div class="focus-crosshair hidden" id="focusCrosshair" aria-hidden="true"></div>
                 <div class="corner-tag tag-left" id="beforeTag">原图</div>
                 <div class="corner-tag tag-right" id="afterTag">结果</div>
               </div>
 
+              <!-- LIVE WEBCAM HUD -->
+              <div class="webcam-hud hidden" id="webcamHud">
+                <div class="webcam-hud-metrics">
+                  <span class="webcam-live-pill" id="webcamLiveBadge">
+                    <span class="live-pulse"></span>
+                    <span id="webcamLiveText">LIVE</span>
+                  </span>
+                  <span class="webcam-stat" id="webcamFpsStat">-- FPS</span>
+                  <span class="webcam-stat" id="webcamMsStat">-- ms</span>
+                  <span class="webcam-stat dim" id="webcamDropStat">0 dropped</span>
+                </div>
+                <div class="webcam-hud-actions">
+                  <button class="btn-hud" id="webcamPauseBtn" type="button" data-i18n="webcamPauseBtn">定格画面</button>
+                  <button class="btn-hud" id="webcamFlipBtn" type="button" data-i18n="webcamFlipBtn">切换镜头</button>
+                  <button class="btn-hud danger" id="webcamStopBtn" type="button" data-i18n="webcamStopBtn">关闭摄像头</button>
+                </div>
+              </div>
+
+              <!-- DEPTH CLICK-TO-REFOCUS HINT -->
+              <div class="depth-refocus-hint hidden" id="depthRefocusHint" data-i18n="depthRefocusHint">
+                点击画面任意位置即可实时重新对焦
+              </div>
+
               <div class="model-prompt-overlay hidden" id="modelPromptOverlay">
                 <div class="model-prompt-card">
-                  <div class="model-prompt-badge">AI 本地处理 · 按需缓存</div>
-                  <p id="modelPromptText">首次使用需下载人像抠像模型至本地缓存，后续离线秒开。</p>
-                  <button class="btn-primary-sm" id="modelPromptRunBtn" type="button">下载模型并立即生成</button>
+                  <div class="model-prompt-badge" data-i18n="modelPromptTitle">需要加载 AI 视觉模型</div>
+                  <p id="modelPromptText"></p>
+                  <button class="btn-primary-sm" id="modelPromptRunBtn" type="button"></button>
                 </div>
               </div>
 
               <div class="drop-overlay hidden" id="dropOverlay">
-                <div class="drop-box">松开即可载入本地图片</div>
+                <div class="drop-box" data-i18n="dropOverlayText">释放图片，立即使用当前管线处理</div>
               </div>
 
               <div class="progress-banner hidden" id="progressBanner">
                 <div class="progress-row">
                   <span class="spinner"></span>
-                  <span id="progressText">正在执行管线…</span>
+                  <span id="progressText"></span>
                 </div>
                 <div class="progress-bar-track hidden" id="progressBarTrack">
                   <div class="progress-bar-fill" id="progressBarFill"></div>
@@ -179,7 +217,7 @@
             </div>
 
             <div class="stage-footnote">
-              <span>支持直接拖放 JPG / PNG / WebP 本地图片 · 由 LMFlow-AI 在本机浏览器直接处理，图片不离开你的设备</span>
+              <span data-i18n="sidebarFootnote">所有计算均在当前设备完成，不上传任何图片或摄像头画面。</span>
               <span id="stageMeta" class="mono-dim"></span>
             </div>
           </div>
@@ -191,13 +229,13 @@
                 <div class="video-engine-info">
                   <span class="engine-status-dot" id="videoEngineDot"></span>
                   <div>
-                    <strong id="videoEngineTitle">未连接本机 / 远程 LMFlow 引擎</strong>
-                    <p id="videoEngineSub">在终端运行 <code>lmflow studio --open</code> 即可自动配对，直接上传视频并实时查看进度与成品。</p>
+                    <strong id="videoEngineTitle" data-i18n="videoEngineDisconnectedTitle">未连接本机 / 远程 LMFlow 引擎</strong>
+                    <p id="videoEngineSub" data-i18n-html="videoEngineDisconnectedSubHtml">在终端运行 <code>lmflow studio --open</code> 即可自动配对，直接上传视频并实时查看进度与成品。</p>
                   </div>
                 </div>
                 <div class="video-engine-actions">
-                  <button class="btn-primary-sm" id="openVideoEngineModalBtn" type="button">连接引擎</button>
-                  <button class="btn-outline-sm" id="copyStudioStartBtn" type="button">复制启动命令</button>
+                  <button class="btn-primary-sm" id="openVideoEngineModalBtn" type="button" data-i18n="videoEngineConnectBtn">连接引擎</button>
+                  <button class="btn-outline-sm" id="copyStudioStartBtn" type="button" data-i18n="copyStudioCmdBtn">复制 lmflow studio --open</button>
                 </div>
               </div>
 
@@ -205,11 +243,11 @@
                 <input id="videoFileInput" type="file" accept="video/mp4,video/webm,video/quicktime" hidden />
                 <div id="videoPlaceholder" class="video-placeholder">
                   <div class="video-icon-badge">▶</div>
-                  <h3>拖入或选择本地视频文件（MP4 / WebM / MOV）</h3>
-                  <p>连接本机或远程 GPU 服务器上的 <code>lmflow studio</code> 引擎后，可直接提交视频任务并流式回放成品；也可复制命令行离线执行。</p>
+                  <h3 data-i18n="videoDropTitle">拖入视频文件或点击选择（MP4 / MOV / WebM）</h3>
+                  <p data-i18n="videoDropDesc">选择视频后，点击右侧「运行视频管线」即可通过本机/远程 LMFlow 引擎直接处理并流式回放成品</p>
                   <div class="video-drop-actions">
-                    <button class="btn-primary-sm" id="chooseVideoBtn" type="button">选择本地视频</button>
-                    <button class="btn-outline-sm" id="copyVideoCliTopBtn" type="button">复制 CLI 命令</button>
+                    <button class="btn-primary-sm" id="chooseVideoBtn" type="button" data-i18n="chooseVideoBtn">选择本地视频</button>
+                    <button class="btn-outline-sm" id="copyVideoCliTopBtn" type="button" data-i18n="copyCliBtn">复制 CLI 命令</button>
                   </div>
                 </div>
                 <div id="videoPreviewWrap" class="video-preview-wrap hidden">
@@ -218,10 +256,10 @@
                     <span id="videoFileName" class="mono-dim"></span>
                     <div class="video-file-actions">
                       <div class="segmented video-view-switch hidden" id="videoViewToggle">
-                        <button class="seg-btn active" data-video-view="source" type="button">原视频</button>
-                        <button class="seg-btn" data-video-view="result" type="button">成品视频</button>
+                        <button class="seg-btn active" data-video-view="source" type="button" data-i18n="videoViewSource">原始视频</button>
+                        <button class="seg-btn" data-video-view="result" type="button" data-i18n="videoViewResult">处理成品</button>
                       </div>
-                      <button class="btn-ghost" id="changeVideoBtn" type="button">更换视频</button>
+                      <button class="btn-ghost" id="changeVideoBtn" type="button" data-i18n="changeVideoBtn">更换视频</button>
                     </div>
                   </div>
                 </div>
@@ -231,12 +269,12 @@
                 <div class="video-job-head">
                   <div class="video-job-status-wrap">
                     <span class="spinner hidden" id="videoJobSpinner"></span>
-                    <strong id="videoJobStatusText">准备提交任务…</strong>
+                    <strong id="videoJobStatusText"></strong>
                     <span id="videoJobMeta" class="mono-dim"></span>
                   </div>
                   <div class="video-job-actions">
-                    <button class="btn-ghost btn-xs hidden" id="cancelVideoJobBtn" type="button">取消任务</button>
-                    <button class="btn-ghost btn-xs" id="clearVideoJobBtn" type="button">收起</button>
+                    <button class="btn-ghost btn-xs hidden" id="cancelVideoJobBtn" type="button" data-i18n="cancelBtn">取消</button>
+                    <button class="btn-ghost btn-xs" id="clearVideoJobBtn" type="button">×</button>
                   </div>
                 </div>
                 <div class="progress-bar-track" id="videoJobBarTrack">
@@ -247,8 +285,8 @@
 
               <div class="backend-cli-card">
                 <div class="backend-cli-head">
-                  <strong>同一份管线也支持终端直接运行：</strong>
-                  <button class="btn-ghost btn-xs" id="copyVideoCliBtn" type="button">复制命令</button>
+                  <strong data-i18n="videoCliTitle">本机 / 远程 LMFlow CLI 执行命令</strong>
+                  <button class="btn-ghost btn-xs" id="copyVideoCliBtn" type="button" data-i18n="copyBtn">复制</button>
                 </div>
                 <pre id="videoCliCode" class="cli-code"></pre>
               </div>
@@ -259,7 +297,7 @@
         <!-- RIGHT PARAMETER SIDEBAR -->
         <aside class="sidebar-pane">
           <div class="sidebar-head">
-            <h2>管线参数</h2>
+            <h2 data-i18n="paramsTitle">参数调节</h2>
             <span id="sidebarBadge" class="badge-indigo">4 节点</span>
           </div>
           <p id="sidebarDesc" class="sidebar-desc"></p>
@@ -267,10 +305,10 @@
           <div class="controls-scroll" id="controlsContainer"></div>
 
           <div class="sidebar-footer">
-            <button class="btn-primary-cta" id="generateBtn" type="button">导出 PNG</button>
+            <button class="btn-primary-cta" id="generateBtn" type="button" data-i18n="ctaExportPng">导出 PNG</button>
             <div class="sidebar-sub-actions">
-              <button class="btn-secondary hidden" id="exportBtn" type="button">下载成品视频</button>
-              <button class="btn-secondary btn-cyan-text" id="copyParamShareBtn" type="button">分享当前参数</button>
+              <button class="btn-secondary hidden" id="exportBtn" type="button" data-i18n="ctaVideoDownload">下载成品视频</button>
+              <button class="btn-secondary btn-cyan-text" id="copyParamShareBtn" type="button" data-i18n="shareParamBtn">分享当前参数</button>
             </div>
           </div>
         </aside>
@@ -281,17 +319,18 @@
         <div class="inspector-bar">
           <div class="inspector-left">
             <strong class="inspector-title">LMFlow Pipeline Inspector</strong>
-            <span id="inspectorYamlPath" class="inspector-path">pipelines/silhouette/graph.yaml (read-only preset)</span>
+            <span id="inspectorYamlPath" class="inspector-path"></span>
           </div>
 
           <div class="inspector-tabs" role="tablist">
-            <button class="insp-tab active" data-tab="dag" type="button">DAG 拓扑</button>
-            <button class="insp-tab" data-tab="yaml" type="button">Graph YAML</button>
-            <button class="insp-tab" data-tab="timing" type="button">节点耗时</button>
+            <button class="insp-tab active" data-tab="dag" type="button" data-i18n="tabDag">算子拓扑 DAG</button>
+            <button class="insp-tab" data-tab="timeline" type="button" data-i18n="tabTimeline">时间线剖析</button>
+            <button class="insp-tab" data-tab="yaml" type="button" data-i18n="tabYaml">LMFlow Graph YAML</button>
+            <button class="insp-tab" data-tab="timing" type="button" data-i18n="tabTiming">节点耗时</button>
           </div>
 
           <button class="btn-toggle-insp" id="toggleInspectorBtn" type="button">
-            <span id="toggleInspectorText">收起面板</span>
+            <span id="toggleInspectorText" data-i18n="inspectorCollapse">收起面板</span>
             <span id="toggleInspectorArrow" aria-hidden="true">▾</span>
           </button>
         </div>
@@ -301,20 +340,24 @@
             <div class="dag-layout">
               <div class="dag-svg-wrap" id="dagSvgContainer"></div>
               <div class="cli-side-card">
-                <div class="cli-side-title">同一份 graph.yaml 也支持原生 lmflow CLI 运行：</div>
+                <div class="cli-side-title" data-i18n="videoCliTitle">本机 / 远程 LMFlow CLI 执行命令</div>
                 <pre id="inspectorCliCode" class="cli-mini"></pre>
                 <div class="cli-side-foot">
                   <span id="staticRouteNote" class="note-emerald"></span>
-                  <button class="btn-ghost btn-xs" id="copyCliBtn" type="button">复制 CLI</button>
+                  <button class="btn-ghost btn-xs" id="copyCliBtn" type="button" data-i18n="copyCliBtn">复制 CLI 命令</button>
                 </div>
               </div>
             </div>
           </div>
 
+          <div class="insp-panel hidden" id="tabTimeline">
+            <div id="timelineContainer" class="timeline-container"></div>
+          </div>
+
           <div class="insp-panel hidden" id="tabYaml">
             <div class="yaml-toolbar">
               <span id="yamlSummaryText" class="mono-dim"></span>
-              <button class="btn-ghost btn-xs" id="copyYamlBtn" type="button">复制 YAML</button>
+              <button class="btn-ghost btn-xs" id="copyYamlBtn" type="button" data-i18n="copyYamlBtn">复制 YAML</button>
             </div>
             <pre id="yamlCode" class="yaml-code"></pre>
           </div>
@@ -331,47 +374,47 @@
     <div id="runtimeModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="runtimeModalTitle">
       <div class="modal-card modal-wide">
         <div class="modal-head">
-          <h3 id="runtimeModalTitle">LMFlow-AI 本地运行状态</h3>
-          <button class="btn-ghost btn-xs" id="closeRuntimeModalBtn" type="button">关闭</button>
+          <h3 id="runtimeModalTitle" data-i18n="modalTitle">LMFlow-AI 引擎与模型状态</h3>
+          <button class="btn-ghost btn-xs" id="closeRuntimeModalBtn" type="button">×</button>
         </div>
         <div class="modal-body">
           <div class="runtime-stat-grid">
             <div class="runtime-stat-box">
-              <span class="rt-label">驱动引擎</span>
-              <strong id="rtCoreVersion">准备中…</strong>
+              <span class="rt-label" data-i18n="modalLocalEngine">LMFlow-AI 引擎</span>
+              <strong id="rtCoreVersion"></strong>
             </div>
             <div class="runtime-stat-box">
-              <span class="rt-label">计算加速</span>
-              <strong id="rtOrtBackend">检测中…</strong>
+              <span class="rt-label" data-i18n="modalAccelLabel">本地加速模式</span>
+              <strong id="rtOrtBackend"></strong>
             </div>
             <div class="runtime-stat-box">
-              <span class="rt-label">隐私保护</span>
-              <strong>本机处理 · 零上传</strong>
+              <span class="rt-label" data-i18n="statPrivacyLabel">本地隐私运行</span>
+              <strong data-i18n="statPrivacyVal">0 上传</strong>
             </div>
           </div>
 
           <div class="runtime-section remote-engine-card">
             <div class="runtime-section-head">
-              <strong>连接本机 / 远程 LMFlow 引擎（视频 & 原生算子）</strong>
-              <span id="rtRemoteStatusPill" class="cache-pill remote">未连接</span>
+              <strong data-i18n="modalRemoteTitle">本机 / 远程 LMFlow 引擎（用于视频与原生插件）</strong>
+              <span id="rtRemoteStatusPill" class="cache-pill remote" data-i18n="modalStatusDisconnected">未连接</span>
             </div>
             <div class="remote-cmd-bar">
               <code id="rtStudioCmdText">lmflow studio --open</code>
-              <button class="btn-ghost btn-xs" id="copyStudioCmdBtn" type="button">复制启动命令</button>
+              <button class="btn-ghost btn-xs" id="copyStudioCmdBtn" type="button" data-i18n="copyStudioCmdBtn">复制 lmflow studio --open</button>
             </div>
             <div class="remote-form-grid">
               <div class="backend-endpoint-box">
-                <label for="remoteEndpointInput">引擎地址（本机或远程 GPU 服务）</label>
+                <label for="remoteEndpointInput" data-i18n="modalEndpointLabel">引擎地址</label>
                 <input id="remoteEndpointInput" type="url" placeholder="http://127.0.0.1:8787" autocomplete="off" spellcheck="false" />
               </div>
               <div class="backend-endpoint-box">
-                <label for="remoteTokenInput">访问令牌（Token）</label>
-                <input id="remoteTokenInput" type="password" placeholder="粘贴终端打印的 Token" autocomplete="off" spellcheck="false" />
+                <label for="remoteTokenInput" data-i18n="modalTokenLabel">访问令牌（Token）</label>
+                <input id="remoteTokenInput" type="password" data-i18n-placeholder="modalTokenPlaceholder" placeholder="终端显示的 32 位令牌" autocomplete="off" spellcheck="false" />
               </div>
             </div>
             <div class="remote-btn-row">
-              <button class="btn-primary-sm" id="connectRemoteBtn" type="button">测试并连接</button>
-              <button class="btn-outline-sm hidden" id="disconnectRemoteBtn" type="button">断开连接</button>
+              <button class="btn-primary-sm" id="connectRemoteBtn" type="button" data-i18n="modalConnectBtn">测试并连接</button>
+              <button class="btn-outline-sm hidden" id="disconnectRemoteBtn" type="button" data-i18n="modalDisconnectBtn">断开连接</button>
               <span id="rtRemoteFeedback" class="remote-feedback"></span>
             </div>
             <div id="rtRemoteInfoBox" class="remote-info-box hidden">
@@ -382,22 +425,22 @@
 
           <div class="runtime-section">
             <div class="runtime-section-head">
-              <strong>浏览器内置 LMFlow 算子</strong>
-              <span id="rtKernelCount" class="mono-dim">0 个</span>
+              <strong data-i18n="modalBuiltInKernels">当前加载的 LMFlow 算子</strong>
+              <span id="rtKernelCount" class="mono-dim">0</span>
             </div>
             <div id="rtKernelChips" class="kernel-chip-list"></div>
           </div>
 
           <div class="runtime-section">
             <div class="runtime-section-head">
-              <strong>AI 模型本地缓存</strong>
-              <button class="btn-ghost btn-xs" id="clearModelCacheBtn" type="button">清空模型缓存</button>
+              <strong data-i18n="modalModelCache">AI 模型本地缓存</strong>
+              <button class="btn-ghost btn-xs" id="clearModelCacheBtn" type="button" data-i18n="modalClearCacheBtn">清空模型缓存</button>
             </div>
             <div id="rtModelCacheList" class="model-cache-list"></div>
           </div>
         </div>
         <div class="modal-foot">
-          <button class="btn-primary-sm" id="okRuntimeModalBtn" type="button">知道了</button>
+          <button class="btn-primary-sm" id="okRuntimeModalBtn" type="button" data-i18n="modalOkBtn">知道了</button>
         </div>
       </div>
     </div>

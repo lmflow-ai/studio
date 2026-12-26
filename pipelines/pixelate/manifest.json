@@ -2,11 +2,16 @@
   "slug": "pixelate",
   "order": 1,
   "name": "像素化 PPL",
+  "nameEn": "Pixelate PPL",
   "shortName": "像素化",
+  "shortNameEn": "Pixelate",
   "category": "image",
   "categoryLabel": "图像",
+  "categoryLabelEn": "Image",
   "featured": false,
+  "supportsWebcam": true,
   "runtimeBadge": "在线直跑",
+  "runtimeBadgeEn": "Instant Local",
   "runtimeTone": "emerald",
   "runtimes": [
     "wasm",
@@ -14,11 +19,15 @@
   ],
   "defaultRuntime": "wasm",
   "nodeCountLabel": "3 节点 · 图像",
+  "nodeCountLabelEn": "3 Nodes · Image",
   "supportsMaskView": false,
   "defaultSample": "cat",
   "summary": "网格下采样 + 复古色板量化 + Bayer 抖动，毫秒级纯浏览器本地生成像素艺术。",
+  "summaryEn": "Grid downsampling, retro palette quantization & Bayer 4×4 dithering — real-time local pixel art in milliseconds.",
   "heroTitle": "复古像素艺术管线",
+  "heroTitleEn": "Retro Pixel Art Pipeline",
   "heroDesc": "支持 Game Boy / PICO-8 / 赛博霓虹色板、Bayer 4×4 抖动与像素网格线。",
+  "heroDescEn": "Includes adaptive Median-Cut & Game Boy / PICO-8 / Cyberpunk palettes, ordered Bayer 4×4 dithering, and crisp grid overlay.",
   "cliExample": "lmflow run pipelines/pixelate/graph.yaml -- input=photo.png block_size=8 palette=pico8",
   "defaults": {
     "block_size": 8,
@@ -32,6 +41,7 @@
       "key": "block_size",
       "type": "range",
       "label": "像素块大小",
+      "labelEn": "Pixel Block Size",
       "min": 2,
       "max": 28,
       "step": 1,
@@ -41,30 +51,37 @@
       "key": "palette",
       "type": "chips",
       "label": "调色板风格",
+      "labelEn": "Color Palette",
       "options": [
         {
           "value": "adaptive",
-          "label": "自动色板"
+          "label": "自动色板",
+          "labelEn": "Adaptive"
         },
         {
           "value": "gameboy",
-          "label": "Game Boy"
+          "label": "Game Boy",
+          "labelEn": "Game Boy"
         },
         {
           "value": "pico8",
-          "label": "PICO-8"
+          "label": "PICO-8",
+          "labelEn": "PICO-8"
         },
         {
           "value": "cyberpunk",
-          "label": "赛博霓虹"
+          "label": "赛博霓虹",
+          "labelEn": "Cyberpunk"
         },
         {
           "value": "vaporwave",
-          "label": "蒸汽波"
+          "label": "蒸汽波",
+          "labelEn": "Vaporwave"
         },
         {
           "value": "warm",
-          "label": "胶片暖调"
+          "label": "胶片暖调",
+          "labelEn": "Warm Film"
         }
       ]
     },
@@ -72,10 +89,12 @@
       "key": "colors",
       "type": "range",
       "label": "自适应色数",
+      "labelEn": "Adaptive Colors",
       "min": 4,
       "max": 32,
       "step": 2,
       "unit": "色",
+      "unitEn": "colors",
       "visibleWhen": {
         "key": "palette",
         "equals": "adaptive"
@@ -85,21 +104,27 @@
       "key": "dither",
       "type": "toggle",
       "label": "Bayer 4×4 有序抖动",
-      "hint": "让渐变过渡呈现复古点阵质感"
+      "labelEn": "Bayer 4×4 Dithering",
+      "hint": "让渐变过渡呈现复古点阵质感",
+      "hintEn": "Adds classic ordered retro dithering on color transitions"
     },
     {
       "key": "grid_lines",
       "type": "toggle",
       "label": "显示像素网格线",
-      "hint": "在像素块间叠加细腻分隔线"
+      "labelEn": "Pixel Grid Lines",
+      "hint": "在像素块间叠加细腻分隔线",
+      "hintEn": "Overlays subtle CRT-style grid separators between blocks"
     }
   ],
   "dag": {
     "summary": "线性流 · Downsample → PaletteQuantize → NearestUpscale",
+    "summaryEn": "Linear Graph · Downsample → PaletteQuantize → NearestUpscale",
     "nodes": [
       {
         "id": "in",
         "title": "输入图像",
+        "titleEn": "Input Image",
         "kernel": "rgba [H,W,4]",
         "kind": "io",
         "x": 16,
@@ -108,6 +133,7 @@
       {
         "id": "downsample",
         "title": "网格下采样",
+        "titleEn": "Downsample",
         "kernel": "StudioDownsample",
         "kind": "lmflow",
         "x": 174,
@@ -116,6 +142,7 @@
       {
         "id": "quantize",
         "title": "色板量化+抖动",
+        "titleEn": "Palette Quantize",
         "kernel": "StudioPaletteQuantize",
         "kind": "lmflow",
         "x": 358,
@@ -124,6 +151,7 @@
       {
         "id": "upscale",
         "title": "最近邻放大",
+        "titleEn": "Nearest Upscale",
         "kernel": "StudioNearestUpscale",
         "kind": "lmflow",
         "x": 544,
@@ -132,6 +160,7 @@
       {
         "id": "out",
         "title": "像素结果",
+        "titleEn": "Pixel Output",
         "kernel": "out [H,W,4]",
         "kind": "io",
         "x": 718,

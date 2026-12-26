@@ -5,8 +5,16 @@
 const NODE_W = 136;
 const NODE_H = 48;
 
+function escapeXml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 export function renderDagSvg(container, dag, state = {}) {
-  const { activeNodeId = null, doneIds = new Set(), timings = {} } = state;
+  const { activeNodeId = null, doneIds = new Set(), timings = {}, lang = "zh", cacheHit = false } = state;
   const nodeMap = new Map(dag.nodes.map((n) => [n.id, n]));
   const maxX = Math.max(...dag.nodes.map((n) => n.x)) + NODE_W + 24;
   const maxY = Math.max(...dag.nodes.map((n) => n.y)) + NODE_H + 18;
@@ -27,7 +35,7 @@ export function renderDagSvg(container, dag, state = {}) {
       const isActive = activeNodeId === e.to || (doneIds.has(e.from) && doneIds.has(e.to));
       return (
         '<path class="dag-edge ' + (isActive ? "active" : "") + '" d="' + path + '" marker-end="url(#dagArrow)" />' +
-        '<text class="dag-port-label" x="' + mx + '" y="' + my + '" text-anchor="middle">' + e.port + "</text>"
+        '<text class="dag-port-label" x="' + mx + '" y="' + my + '" text-anchor="middle">' + escapeXml(e.port) + "</text>"
       );
     })
     .join("");
@@ -45,14 +53,22 @@ export function renderDagSvg(container, dag, state = {}) {
       ]
         .filter(Boolean)
         .join(" ");
-      const msText = typeof ms === "number" ? ms.toFixed(1) + " ms" : n.kind === "onnx" ? "AI" : "";
+      const title = lang === "en" ? n.titleEn || n.title : n.title;
+      const msText =
+        ms === 0 && cacheHit && (n.id === "pre" || n.id === "onnx")
+          ? "cached"
+          : typeof ms === "number"
+          ? ms.toFixed(1) + " ms"
+          : n.kind === "onnx"
+          ? "AI"
+          : "";
       return (
         '<g class="' + cls + '" transform="translate(' + n.x + "," + n.y + ')">' +
         '<rect class="dag-node-rect" width="' + NODE_W + '" height="' + NODE_H + '" rx="9" />' +
-        '<text class="dag-node-title" x="10" y="19">' + n.title + "</text>" +
-        '<text class="dag-node-kernel" x="10" y="36">' + n.kernel + "</text>" +
+        '<text class="dag-node-title" x="10" y="19">' + escapeXml(title) + "</text>" +
+        '<text class="dag-node-kernel" x="10" y="36">' + escapeXml(n.kernel) + "</text>" +
         (msText
-          ? '<text class="dag-node-badge" x="' + (NODE_W - 8) + '" y="17" text-anchor="end">' + msText + "</text>"
+          ? '<text class="dag-node-badge" x="' + (NODE_W - 8) + '" y="17" text-anchor="end">' + escapeXml(msText) + "</text>"
           : "") +
         "</g>"
       );

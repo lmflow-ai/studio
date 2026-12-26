@@ -38,21 +38,26 @@ function escapeHtmlAttr(str) {
 }
 
 function injectPplMeta(html, ppl) {
-  const title = `${ppl.name} — LMFlow Studio · LMFlow-AI`;
-  const desc = ppl.summary || ppl.heroDesc || "LMFlow Studio by LMFlow-AI";
+  const title = ppl.nameEn
+    ? `${ppl.nameEn} (${ppl.name}) — LMFlow Studio · LMFlow-AI`
+    : `${ppl.name} — LMFlow Studio · LMFlow-AI`;
+  const desc = ppl.summaryEn || ppl.summary || ppl.heroDesc || "LMFlow Studio by LMFlow-AI";
   const metaTag = `<meta name="lmflow-studio-slug" content="${escapeHtmlAttr(ppl.slug)}" />`;
-  const ogTags = [
-    `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`,
-    `<meta property="og:description" content="${escapeHtmlAttr(desc)}" />`,
-    `<meta property="og:type" content="website" />`,
-  ].join("\n    ");
 
   let out = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(title)}</title>`);
   out = out.replace(
     /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
     `<meta name="description" content="${escapeHtmlAttr(desc)}" />`
   );
-  out = out.replace("</head>", `    ${metaTag}\n    ${ogTags}\n  </head>`);
+  out = out.replace(
+    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`
+  );
+  out = out.replace(
+    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:description" content="${escapeHtmlAttr(desc)}" />`
+  );
+  out = out.replace("</head>", `    ${metaTag}\n  </head>`);
   return out;
 }
 

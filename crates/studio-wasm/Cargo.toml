@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # Official published LMFlow core engine from crates.io (includes wasm32 web-time support).
-lmflow = { git = "https://github.com/lmflow-ai/lmflow.git", rev = "0efb36938142c0a0b66d0ac5d3021b4719682ff9" }
+lmflow = { git = "https://github.com/lmflow-ai/lmflow.git", rev = "4e6522b2cd4a216949a69ca52e2a0b028cc77054" }
 
 wasm-bindgen = "=0.2.126"
 js-sys = "0.3"

@@ -2,11 +2,16 @@
   "slug": "silhouette",
   "order": 4,
   "name": "发丝剪影 PPL",
+  "nameEn": "Hair Silhouette PPL",
   "shortName": "发丝级 AI 剪影",
+  "shortNameEn": "Hair Silhouette",
   "category": "image",
   "categoryLabel": "图像 · 推荐",
+  "categoryLabelEn": "Image · Popular",
   "featured": false,
+  "supportsWebcam": true,
   "runtimeBadge": "AI 推荐",
+  "runtimeBadgeEn": "Local AI",
   "runtimeTone": "cyan",
   "runtimes": [
     "wasm",
@@ -14,11 +19,17 @@
   ],
   "defaultRuntime": "wasm",
   "nodeCountLabel": "4 节点 · 推荐",
+  "nodeCountLabelEn": "4 Nodes · Popular",
   "supportsMaskView": true,
+  "maskViewLabel": "Alpha 蒙版",
+  "maskViewLabelEn": "Alpha Matte",
   "defaultSample": "portrait",
   "summary": "无硬阈值软 Alpha 发丝保留，精致边缘过渡，一键生成纯黑/渐变背景艺术剪影海报。",
+  "summaryEn": "Soft-alpha artistic silhouettes with zero hard binarization — preserves fine hair wisps on gallery backdrops.",
   "heroTitle": "发丝级 AI 艺术剪影",
+  "heroTitleEn": "Hair-Level Artistic Silhouette",
   "heroDesc": "源自 LMFlow human_silhouette 示例：复用上游抠像 + GuidedFilter 精修子图，保留细腻发丝过渡。",
+  "heroDescEn": "Inspired by LMFlow's human_silhouette reference graph: shares the upstream matting & GuidedFilter subgraph and swaps only the terminal composer.",
   "cliExample": "lmflow run pipelines/silhouette/graph.yaml -- input=portrait.jpg bg_preset=sunset refine_radius=4",
   "defaults": {
     "model": "modnet_q8",
@@ -32,28 +43,34 @@
     {
       "key": "model",
       "type": "model",
-      "label": "抠像模型"
+      "label": "抠像模型",
+      "labelEn": "Matting Model"
     },
     {
       "key": "bg_preset",
       "type": "chips",
       "label": "剪影背景风格",
+      "labelEn": "Backdrop Style",
       "options": [
         {
           "value": "sunset",
-          "label": "日落暖橙"
+          "label": "日落暖橙",
+          "labelEn": "Warm Sunset"
         },
         {
           "value": "film",
-          "label": "极简暖白"
+          "label": "极简暖白",
+          "labelEn": "Gallery Paper"
         },
         {
           "value": "transparent",
-          "label": "透明 PNG"
+          "label": "透明 PNG",
+          "labelEn": "Transparent"
         },
         {
           "value": "neon",
-          "label": "深海蓝紫"
+          "label": "深海蓝紫",
+          "labelEn": "Deep Indigo"
         }
       ]
     },
@@ -61,6 +78,7 @@
       "key": "fg_color",
       "type": "swatches",
       "label": "剪影主色",
+      "labelEn": "Silhouette Ink",
       "swatches": [
         "#090b10",
         "#1e1b4b",
@@ -73,6 +91,7 @@
       "key": "refine_radius",
       "type": "range",
       "label": "发丝引导滤波半径 (radius)",
+      "labelEn": "Guided Filter Radius",
       "min": 1,
       "max": 10,
       "step": 1,
@@ -82,6 +101,7 @@
       "key": "feather",
       "type": "range",
       "label": "边缘柔化羽化 (feather)",
+      "labelEn": "Edge Feather",
       "min": 0,
       "max": 3,
       "step": 0.25,
@@ -91,6 +111,7 @@
       "key": "contrast",
       "type": "range",
       "label": "轮廓紧致度",
+      "labelEn": "Contour Contrast",
       "min": 0.8,
       "max": 1.6,
       "step": 0.05,
@@ -99,10 +120,12 @@
   ],
   "dag": {
     "summary": "复用上游抠像 + GuidedRefine，末端替换为 SilhouetteCompose",
+    "summaryEn": "Shares Matting + GuidedRefine subgraph, swapping tail to SilhouetteCompose",
     "nodes": [
       {
         "id": "pre",
         "title": "尺寸归一化",
+        "titleEn": "Resize & Norm",
         "kernel": "ResizeNormalize",
         "kind": "lmflow",
         "x": 16,
@@ -111,6 +134,7 @@
       {
         "id": "onnx",
         "title": "AI 抠像推理",
+        "titleEn": "AI Inference",
         "kernel": "AI Matting",
         "kind": "onnx",
         "x": 192,
@@ -119,6 +143,7 @@
       {
         "id": "upsample",
         "title": "软 Alpha 上采样",
+        "titleEn": "Matte Upsample",
         "kernel": "StudioMatteUpsample",
         "kind": "lmflow",
         "x": 374,
@@ -127,6 +152,7 @@
       {
         "id": "refine",
         "title": "发丝引导滤波",
+        "titleEn": "Guided Refine",
         "kernel": "StudioGuidedRefine",
         "kind": "lmflow",
         "x": 548,
@@ -135,6 +161,7 @@
       {
         "id": "silhouette",
         "title": "剪影合成",
+        "titleEn": "Silhouette",
         "kernel": "StudioSilhouetteCompose",
         "kind": "lmflow",
         "x": 718,

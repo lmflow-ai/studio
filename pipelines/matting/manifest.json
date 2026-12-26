@@ -2,11 +2,16 @@
   "slug": "matting",
   "order": 3,
   "name": "AI 抠像 PPL",
+  "nameEn": "AI Matting PPL",
   "shortName": "智能抠像",
+  "shortNameEn": "AI Matting",
   "category": "image",
   "categoryLabel": "图像 · AI",
+  "categoryLabelEn": "Image · AI",
   "featured": false,
+  "supportsWebcam": true,
   "runtimeBadge": "AI 在线直跑",
+  "runtimeBadgeEn": "Local AI",
   "runtimeTone": "sky",
   "runtimes": [
     "wasm",
@@ -14,11 +19,17 @@
   ],
   "defaultRuntime": "wasm",
   "nodeCountLabel": "4 节点 · AI",
+  "nodeCountLabelEn": "4 Nodes · AI",
   "supportsMaskView": true,
+  "maskViewLabel": "Alpha 蒙版",
+  "maskViewLabelEn": "Alpha Matte",
   "defaultSample": "portrait",
   "summary": "AI 智能人像与主体抠像 + 发丝精修，一键输出高清透明背景或背景替换。",
+  "summaryEn": "Hair-preserving AI foreground matting with Guided Filter refinement, transparent PNG export & backdrop compositing.",
   "heroTitle": "发丝级 AI 智能抠像",
+  "heroTitleEn": "Hair-Level AI Background Matting",
   "heroDesc": "提取连续软 Alpha 蒙版并执行 Guided Filter 发丝精修，支持透明 PNG、纯色、渐变与背景虚化。",
+  "heroDescEn": "Extracts continuous soft alpha mattes with edge-guided hair refinement for clean transparent cutouts, solid backdrops, or bokeh blur.",
   "cliExample": "lmflow run pipelines/matting/graph.yaml -- input=portrait.jpg bg_mode=transparent refine_radius=4",
   "defaults": {
     "model": "modnet_q8",
@@ -32,28 +43,34 @@
     {
       "key": "model",
       "type": "model",
-      "label": "抠像模型"
+      "label": "抠像模型",
+      "labelEn": "Matting Model"
     },
     {
       "key": "bg_mode",
       "type": "chips",
       "label": "背景替换模式",
+      "labelEn": "Backdrop Mode",
       "options": [
         {
           "value": "transparent",
-          "label": "透明 PNG"
+          "label": "透明 PNG",
+          "labelEn": "Transparent"
         },
         {
           "value": "solid",
-          "label": "纯色背景"
+          "label": "纯色背景",
+          "labelEn": "Solid Color"
         },
         {
           "value": "gradient",
-          "label": "氛围渐变"
+          "label": "氛围渐变",
+          "labelEn": "Gradient"
         },
         {
           "value": "blur",
-          "label": "背景虚化"
+          "label": "背景虚化",
+          "labelEn": "Bokeh Blur"
         }
       ]
     },
@@ -61,6 +78,7 @@
       "key": "bg_color",
       "type": "swatches",
       "label": "纯色背景色",
+      "labelEn": "Backdrop Color",
       "swatches": [
         "#ffffff",
         "#0f172a",
@@ -78,6 +96,7 @@
       "key": "blur_radius",
       "type": "range",
       "label": "背景虚化强度",
+      "labelEn": "Blur Strength",
       "min": 4,
       "max": 28,
       "step": 2,
@@ -91,6 +110,7 @@
       "key": "refine_radius",
       "type": "range",
       "label": "发丝引导滤波半径",
+      "labelEn": "Hair Refine Radius",
       "min": 1,
       "max": 10,
       "step": 1,
@@ -100,6 +120,7 @@
       "key": "feather",
       "type": "range",
       "label": "边缘柔化羽化",
+      "labelEn": "Edge Feather",
       "min": 0,
       "max": 3,
       "step": 0.25,
@@ -108,10 +129,12 @@
   ],
   "dag": {
     "summary": "智能抠像流 · 图像预处理 → AI 抠像 → 发丝精修 → 图像合成",
+    "summaryEn": "AI Matting Flow · ResizeNorm → AI Matting → Hair Refine → Matte Compose",
     "nodes": [
       {
         "id": "pre",
         "title": "尺寸归一化",
+        "titleEn": "Resize & Norm",
         "kernel": "ResizeNormalize",
         "kind": "lmflow",
         "x": 16,
@@ -120,6 +143,7 @@
       {
         "id": "onnx",
         "title": "AI 抠像推理",
+        "titleEn": "AI Inference",
         "kernel": "AI Matting",
         "kind": "onnx",
         "x": 192,
@@ -128,6 +152,7 @@
       {
         "id": "upsample",
         "title": "软 Alpha 上采样",
+        "titleEn": "Matte Upsample",
         "kernel": "StudioMatteUpsample",
         "kind": "lmflow",
         "x": 374,
@@ -136,6 +161,7 @@
       {
         "id": "refine",
         "title": "发丝引导滤波",
+        "titleEn": "Guided Refine",
         "kernel": "StudioGuidedRefine",
         "kind": "lmflow",
         "x": 548,
@@ -144,6 +170,7 @@
       {
         "id": "compose",
         "title": "抠像合成",
+        "titleEn": "Matte Compose",
         "kernel": "StudioMatteCompose",
         "kind": "lmflow",
         "x": 718,

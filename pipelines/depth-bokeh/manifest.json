@@ -1,0 +1,221 @@
+{
+  "slug": "depth-bokeh",
+  "order": 5,
+  "name": "AI 深度景深 PPL",
+  "nameEn": "AI Depth Bokeh PPL",
+  "shortName": "AI 深度景深",
+  "shortNameEn": "AI Depth Bokeh",
+  "category": "image",
+  "categoryLabel": "图像 · AI",
+  "categoryLabelEn": "Image · AI",
+  "featured": false,
+  "supportsWebcam": true,
+  "runtimeBadge": "AI 新品",
+  "runtimeBadgeEn": "New · Local AI",
+  "runtimeTone": "sky",
+  "runtimes": [
+    "wasm",
+    "backend"
+  ],
+  "defaultRuntime": "wasm",
+  "nodeCountLabel": "4 节点 · AI 景深",
+  "nodeCountLabelEn": "4 Nodes · Depth DoF",
+  "supportsMaskView": true,
+  "maskViewLabel": "深度热力图",
+  "maskViewLabelEn": "Depth Map",
+  "defaultSample": "portrait",
+  "summary": "Depth Anything V2 单目深度估计 + 导向边缘对齐 + 光学多层级散景，点击画布任意处即可即时重对焦。",
+  "summaryEn": "Monocular depth estimation via Depth Anything V2 + Guided Filter + optical multi-layer bokeh — click anywhere to refocus live.",
+  "heroTitle": "AI 深度估计与光学散景",
+  "heroTitleEn": "AI Monocular Depth & Optical Bokeh",
+  "heroDesc": "任意照片一键生成单反大光圈景深、电影人像质感、大气景深雾或微缩移轴效果；点击画面直接点选焦点。",
+  "heroDescEn": "Turn any photo into DSLR shallow depth-of-field, cinematic portrait pop, atmospheric mist, or tilt-shift diorama. Click canvas to refocus.",
+  "cliExample": "lmflow run pipelines/depth-bokeh/graph.yaml -- input=portrait.jpg focus_depth=0.78 aperture=14",
+  "defaults": {
+    "model": "depth_v2_int8",
+    "bokeh_mode": "optical",
+    "focus_depth": 0.78,
+    "aperture": 14,
+    "focus_range": 0.14,
+    "highlight_boost": 0.35,
+    "guided_radius": 4,
+    "fog_color": "#dbeafe"
+  },
+  "controls": [
+    {
+      "key": "model",
+      "type": "model",
+      "label": "AI 深度模型",
+      "labelEn": "AI Depth Model",
+      "task": "depth"
+    },
+    {
+      "key": "bokeh_mode",
+      "type": "chips",
+      "label": "光学镜头风格",
+      "labelEn": "Optical Lens Mode",
+      "options": [
+        {
+          "value": "optical",
+          "label": "光学散景",
+          "labelEn": "Optical Bokeh"
+        },
+        {
+          "value": "portrait_pop",
+          "label": "电影人像",
+          "labelEn": "Portrait Pop"
+        },
+        {
+          "value": "depth_fog",
+          "label": "景深空气雾",
+          "labelEn": "Depth Mist"
+        },
+        {
+          "value": "tilt_shift",
+          "label": "移轴微缩",
+          "labelEn": "Tilt-Shift"
+        }
+      ]
+    },
+    {
+      "key": "focus_depth",
+      "type": "range",
+      "label": "对焦深度（可点击画布重对焦）",
+      "labelEn": "Focus Plane (or click image)",
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "unit": ""
+    },
+    {
+      "key": "aperture",
+      "type": "range",
+      "label": "虚化光圈强度",
+      "labelEn": "Aperture Strength",
+      "min": 0,
+      "max": 24,
+      "step": 1,
+      "unit": "px"
+    },
+    {
+      "key": "focus_range",
+      "type": "range",
+      "label": "清晰景深厚度",
+      "labelEn": "Focus Band Width",
+      "min": 0.04,
+      "max": 0.4,
+      "step": 0.02,
+      "unit": ""
+    },
+    {
+      "key": "highlight_boost",
+      "type": "range",
+      "label": "光斑高光质感",
+      "labelEn": "Highlight Bloom",
+      "min": 0,
+      "max": 0.9,
+      "step": 0.05,
+      "unit": ""
+    },
+    {
+      "key": "guided_radius",
+      "type": "range",
+      "label": "深度边缘对齐半径",
+      "labelEn": "Edge Align Radius",
+      "min": 0,
+      "max": 8,
+      "step": 1,
+      "unit": "px"
+    },
+    {
+      "key": "fog_color",
+      "type": "swatches",
+      "label": "大气雾色调",
+      "labelEn": "Mist Tint",
+      "swatches": [
+        "#dbeafe",
+        "#fef3c7",
+        "#e0e7ff",
+        "#dcfce7",
+        "#fce7f3"
+      ],
+      "visibleWhen": {
+        "key": "bokeh_mode",
+        "equals": "depth_fog"
+      }
+    }
+  ],
+  "dag": {
+    "summary": "单目深度景深流 · ResizeNorm → Depth Anything V2 → DepthRefine → OpticalBokeh",
+    "summaryEn": "Monocular Depth Flow · ResizeNorm → Depth Anything V2 → DepthRefine → OpticalBokeh",
+    "nodes": [
+      {
+        "id": "pre",
+        "title": "尺寸归一化",
+        "titleEn": "Resize & Norm",
+        "kernel": "StudioResizeNormalize",
+        "kind": "lmflow",
+        "x": 16,
+        "y": 50
+      },
+      {
+        "id": "onnx",
+        "title": "AI 深度估计",
+        "titleEn": "Depth Anything V2",
+        "kernel": "AI Depth",
+        "kind": "onnx",
+        "x": 196,
+        "y": 50
+      },
+      {
+        "id": "depth_norm",
+        "title": "导向边缘精修",
+        "titleEn": "Depth Refine",
+        "kernel": "StudioDepthNormalize",
+        "kind": "lmflow",
+        "x": 386,
+        "y": 50
+      },
+      {
+        "id": "bokeh",
+        "title": "光学散景合成",
+        "titleEn": "Optical Bokeh",
+        "kernel": "StudioDepthBokeh",
+        "kind": "lmflow",
+        "x": 576,
+        "y": 50
+      },
+      {
+        "id": "out",
+        "title": "景深结果",
+        "titleEn": "Bokeh Output",
+        "kernel": "out [H,W,4]",
+        "kind": "io",
+        "x": 744,
+        "y": 50
+      }
+    ],
+    "edges": [
+      {
+        "from": "pre",
+        "to": "onnx",
+        "port": "pixel_values"
+      },
+      {
+        "from": "onnx",
+        "to": "depth_norm",
+        "port": "raw_depth"
+      },
+      {
+        "from": "depth_norm",
+        "to": "bokeh",
+        "port": "depth_map"
+      },
+      {
+        "from": "bokeh",
+        "to": "out",
+        "port": "out"
+      }
+    ]
+  }
+}

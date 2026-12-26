@@ -21,7 +21,7 @@ use crate::buffer::{
 };
 
 /// Fast O(1)-per-pixel cache-friendly row-major separable box mean filter over `w x h`.
-fn box_mean(src: &[f32], w: usize, h: usize, radius: usize, tmp: &mut [f32], dst: &mut [f32]) {
+pub(crate) fn box_mean(src: &[f32], w: usize, h: usize, radius: usize, tmp: &mut [f32], dst: &mut [f32]) {
     if radius == 0 || w == 0 || h == 0 {
         dst.copy_from_slice(src);
         return;

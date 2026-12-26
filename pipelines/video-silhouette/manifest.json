@@ -1,23 +1,32 @@
 {
   "slug": "video-silhouette",
-  "order": 6,
+  "order": 8,
   "name": "视频发丝剪影 PPL",
+  "nameEn": "Video Silhouette PPL",
   "shortName": "视频发丝剪影",
+  "shortNameEn": "Video Silhouette",
   "category": "video",
   "categoryLabel": "视频",
+  "categoryLabelEn": "Video",
   "featured": false,
+  "supportsWebcam": false,
   "runtimeBadge": "本机 / 远程引擎",
+  "runtimeBadgeEn": "Native Engine",
   "runtimeTone": "amber",
   "runtimes": [
     "backend"
   ],
   "defaultRuntime": "backend",
   "nodeCountLabel": "7 节点 · 视频",
+  "nodeCountLabelEn": "7 Nodes · Video",
   "supportsMaskView": false,
   "defaultSample": null,
   "summary": "结合官方视频编解码插件与人像抠像算子，连接本机或远程 GPU 引擎完成整段视频逐帧抠像、发丝精修与剪影重编码。",
+  "summaryEn": "End-to-end native video matting, hair-edge GuidedFilter refinement & silhouette re-encoding on your local or GPU lmflow engine.",
   "heroTitle": "视频逐帧发丝剪影管线",
+  "heroTitleEn": "Frame-by-Frame Video Hair Silhouette",
   "heroDesc": "基于官方视频插件（VideoFileRead / VideoDecode / VideoEncode / VideoFileWrite）串联人像抠像与发丝剪影算子，需在引擎侧加载人像抠像算子插件后运行。",
+  "heroDescEn": "Chains LMFlow's official FFmpeg plugin with portrait matting & hair-silhouette kernels on a local or remote lmflow studio server.",
   "cliExample": "lmflow run pipelines/video-silhouette/graph.yaml -- input=clip.mp4 output=silhouette.mp4",
   "defaults": {
     "model": "modnet_fp32",
@@ -30,20 +39,24 @@
     {
       "key": "model",
       "type": "model",
-      "label": "抠像模型"
+      "label": "抠像模型",
+      "labelEn": "Matting Model"
     },
     {
       "key": "codec",
       "type": "chips",
       "label": "视频编解码格式",
+      "labelEn": "Video Codec",
       "options": [
         {
           "value": "h264",
-          "label": "H.264 / AVC"
+          "label": "H.264 / AVC",
+          "labelEn": "H.264 / AVC"
         },
         {
           "value": "h265",
-          "label": "H.265 / HEVC"
+          "label": "H.265 / HEVC",
+          "labelEn": "H.265 / HEVC"
         }
       ]
     },
@@ -51,22 +64,27 @@
       "key": "bg_preset",
       "type": "chips",
       "label": "视频背景风格",
+      "labelEn": "Backdrop Style",
       "options": [
         {
           "value": "sunset",
-          "label": "日落暖橙"
+          "label": "日落暖橙",
+          "labelEn": "Warm Sunset"
         },
         {
           "value": "film",
-          "label": "极简暖白"
+          "label": "极简暖白",
+          "labelEn": "Gallery Paper"
         },
         {
           "value": "neon",
-          "label": "深海蓝紫"
+          "label": "深海蓝紫",
+          "labelEn": "Deep Indigo"
         },
         {
           "value": "green",
-          "label": "绿幕导出"
+          "label": "绿幕导出",
+          "labelEn": "Green Screen"
         }
       ]
     },
@@ -74,6 +92,7 @@
       "key": "fg_color",
       "type": "swatches",
       "label": "剪影主色",
+      "labelEn": "Silhouette Ink",
       "swatches": [
         "#090b10",
         "#1e1b4b",
@@ -86,6 +105,7 @@
       "key": "refine_radius",
       "type": "range",
       "label": "发丝引导滤波半径",
+      "labelEn": "Guided Filter Radius",
       "min": 1,
       "max": 10,
       "step": 1,
@@ -94,10 +114,12 @@
   ],
   "dag": {
     "summary": "原生后端视频流 · VideoFileRead → VideoDecode → HumanMatting → MaskRefine → Silhouette → VideoEncode → VideoFileWrite",
+    "summaryEn": "Native Video DAG · VideoFileRead → VideoDecode → HumanMatting → MaskRefine → Silhouette → VideoEncode → VideoFileWrite",
     "nodes": [
       {
         "id": "read",
         "title": "读取视频",
+        "titleEn": "Read Video",
         "kernel": "VideoFileRead",
         "kind": "io",
         "x": 12,
@@ -106,6 +128,7 @@
       {
         "id": "decode",
         "title": "视频解码",
+        "titleEn": "Decode",
         "kernel": "VideoDecode",
         "kind": "io",
         "x": 176,
@@ -114,6 +137,7 @@
       {
         "id": "matte",
         "title": "AI 人像抠像",
+        "titleEn": "AI Matting",
         "kernel": "HumanMattingKernel",
         "kind": "onnx",
         "x": 340,
@@ -122,6 +146,7 @@
       {
         "id": "refine",
         "title": "发丝引导滤波",
+        "titleEn": "Mask Refine",
         "kernel": "MaskRefineKernel",
         "kind": "lmflow",
         "x": 504,
@@ -130,6 +155,7 @@
       {
         "id": "sil",
         "title": "剪影渲染",
+        "titleEn": "Silhouette",
         "kernel": "BlackSilhouetteKernel",
         "kind": "lmflow",
         "x": 668,
@@ -138,6 +164,7 @@
       {
         "id": "encode",
         "title": "视频重编码",
+        "titleEn": "Encode",
         "kernel": "VideoEncode",
         "kind": "io",
         "x": 832,
@@ -146,6 +173,7 @@
       {
         "id": "write",
         "title": "写入视频",
+        "titleEn": "Write File",
         "kernel": "VideoFileWrite",
         "kind": "io",
         "x": 996,
