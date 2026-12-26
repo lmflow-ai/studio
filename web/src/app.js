@@ -1416,6 +1416,7 @@ function syncViewTabs() {
    ========================================================== */
 function renderControls() {
   const container = $("controlsContainer");
+  const prevScrollTop = container.scrollTop;
   container.innerHTML = "";
   const ppl = state.ppl;
   if (!ppl) return;
@@ -1590,6 +1591,7 @@ function renderControls() {
 
     container.appendChild(group);
   }
+  container.scrollTop = prevScrollTop;
 }
 
 /* ==========================================================

@@ -640,11 +640,24 @@ pre {
   background: rgba(99, 102, 241, 0.38);
 }
 
+/* Desktop 4-region locked workbench shell: prevents any layout jitter when
+   sidebar controls toggle visibility or inspector tabs switch content. */
+#pplView {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+#pplView > .topbar {
+  flex: 0 0 auto;
+}
+
 .workbench {
   flex: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 364px;
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
+  overflow: hidden;
 }
 
 .stage-pane {
@@ -652,6 +665,8 @@ pre {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   border-right: 1px solid var(--border);
 }
 .stage-inner {
@@ -748,7 +763,7 @@ pre {
 .canvas-stage {
   position: relative;
   flex: 1;
-  min-height: 430px;
+  min-height: 0;
   min-width: 0;
   padding: 14px;
   border-radius: 13px;
@@ -762,7 +777,6 @@ pre {
   overflow: hidden;
   user-select: none;
 }
-
 .compare-frame {
   --img-ratio: 1.5;
   --stage-max-h: 58vh;
@@ -778,6 +792,19 @@ pre {
   background: repeating-conic-gradient(#334155 0% 25%, #1e293b 0% 50%) 50% / 16px 16px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
   touch-action: pan-y;
+}
+@media (min-width: 1121px) {
+  @supports (container-type: size) {
+    .canvas-stage {
+      container-type: size;
+    }
+    .compare-frame {
+      width: min(100cqw, calc(100cqh * var(--img-ratio)));
+      height: auto;
+      max-width: 100cqw;
+      max-height: 100cqh;
+    }
+  }
 }
 .compare-frame canvas {
   display: block;
@@ -967,13 +994,16 @@ pre {
 /* VIDEO STAGE */
 .video-stage-card {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 .video-dropzone {
   flex: 1;
-  min-height: 320px;
+  min-height: 240px;
   min-width: 0;
   border-radius: 13px;
   border: 1.5px dashed rgba(251, 191, 36, 0.42);
@@ -1068,6 +1098,7 @@ pre {
   gap: 14px;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 .sidebar-head {
   display: flex;
@@ -1099,10 +1130,11 @@ pre {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding-right: 2px;
+  padding-right: 4px;
 }
 .ctrl-group {
   display: flex;
@@ -1324,6 +1356,7 @@ pre {
    BOTTOM READ-ONLY PIPELINE INSPECTOR
    ========================================================== */
 .inspector-drawer {
+  flex: 0 0 auto;
   background: #0d111a;
   border-top: 1px solid rgba(129, 140, 248, 0.34);
 }
@@ -1386,11 +1419,22 @@ pre {
 }
 
 .inspector-body {
-  padding: 14px 20px 18px;
+  padding: 14px 20px 16px;
+  height: clamp(192px, 24dvh, 244px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   min-width: 0;
 }
 .insp-panel {
   min-width: 0;
+}
+#tabDag:not(.hidden) {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+}
+#tabDag .dag-layout {
+  width: 100%;
 }
 .inspector-drawer.collapsed .inspector-body {
   display: none;
@@ -1634,8 +1678,17 @@ pre {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
+}
+.model-card-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .model-mini-tag {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 9.8px;
   padding: 1px 6px;
   border-radius: 99px;
@@ -1814,20 +1867,43 @@ pre {
 
 /* Tablet & medium narrow viewports */
 @media (max-width: 1120px) {
+  #pplView {
+    height: auto;
+    overflow: visible;
+  }
   .ppl-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .workbench {
     grid-template-columns: 1fr;
+    grid-template-rows: auto;
     flex: none;
+    overflow: visible;
   }
   .stage-pane {
+    overflow: visible;
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
-  .controls-scroll {
+  .canvas-stage {
+    min-height: 320px;
+  }
+  .video-stage-card {
     overflow-y: visible;
     padding-right: 0;
+  }
+  .sidebar-pane {
+    overflow: visible;
+  }
+  .controls-scroll {
+    overflow-y: visible;
+    scrollbar-gutter: auto;
+    padding-right: 0;
+  }
+  .inspector-body {
+    height: auto;
+    overflow-y: visible;
+    scrollbar-gutter: auto;
   }
   .dag-layout {
     grid-template-columns: 1fr;
@@ -3410,8 +3486,9 @@ pre {
 }
 .yaml-editor {
   width: 100%;
-  min-height: 220px;
-  max-height: 360px;
+  min-height: 132px;
+  height: 148px;
+  max-height: 320px;
   resize: vertical;
   padding: 12px;
   border-radius: 10px;
